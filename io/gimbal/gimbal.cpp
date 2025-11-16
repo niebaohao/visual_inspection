@@ -14,6 +14,13 @@ Gimbal::Gimbal(const std::string & config_path)
 
   try {
     serial_.setPort(com_port);
+    serial_.setBaudrate(921600);  // 设置波特率为921600
+    serial_.setFlowcontrol(serial::flowcontrol_none);
+    serial_.setParity(serial::parity_none);
+    serial_.setStopbits(serial::stopbits_one);
+    serial_.setBytesize(serial::eightbits);
+    serial::Timeout time_out = serial::Timeout::simpleTimeout(10);  // 1000Hz频率，设置2ms超时
+    serial_.setTimeout(time_out);
     serial_.open();
   } catch (const std::exception & e) {
     tools::logger()->error("[Gimbal] Failed to open serial: {}", e.what());
@@ -209,6 +216,14 @@ void Gimbal::reconnect()
     }
 
     try {
+      // 重新配置串口参数
+      serial_.setBaudrate(921600);
+      serial_.setFlowcontrol(serial::flowcontrol_none);
+      serial_.setParity(serial::parity_none);
+      serial_.setStopbits(serial::stopbits_one);
+      serial_.setBytesize(serial::eightbits);
+      serial::Timeout time_out = serial::Timeout::simpleTimeout(2);
+      serial_.setTimeout(time_out);
       serial_.open();  // 尝试重新打开
       queue_.clear();
       tools::logger()->info("[Gimbal] Reconnected serial successfully.");

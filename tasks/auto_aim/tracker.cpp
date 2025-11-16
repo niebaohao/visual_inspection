@@ -33,7 +33,6 @@ std::list<Target> Tracker::track(
 {
   auto dt = tools::delta_time(t, last_timestamp_);
   last_timestamp_ = t;
-
   // 时间间隔过长，说明可能发生了相机离线
   if (state_ != "lost" && dt > 0.1) {
     tools::logger()->warn("[Tracker] Large dt: {:.3f}s", dt);

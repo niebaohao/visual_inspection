@@ -23,7 +23,7 @@ using namespace std::chrono_literals;
 
 const std::string keys =
   "{help h usage ? |                        | 输出命令行参数说明}"
-  "{@config-path   | configs/sentry.yaml | 位置参数，yaml配置文件路径 }";
+  "{@config-path   | configs/standard3.yaml | 位置参数，yaml配置文件路径 }";
 
 int main(int argc, char * argv[])
 {
@@ -108,16 +108,21 @@ int main(int argc, char * argv[])
   std::chrono::steady_clock::time_point t;
 
   while (!exiter.exit()) {
+    auto t_start = std::chrono::steady_clock::now();
     camera.read(img, t);
+    auto t_read = std::chrono::steady_clock::now();
     auto q = gimbal.q(t);
-
     solver.set_R_gimbal2world(q);
+    auto t_gimbal = std::chrono::steady_clock::now();
     auto armors = yolo.detect(img);
+    auto t_detect = std::chrono::steady_clock::now();
     auto targets = tracker.track(armors, t);
+    auto t_track = std::chrono::steady_clock::now();
     if (!targets.empty())
       target_queue.push(targets.front());
     else
       target_queue.push(std::nullopt);
+    auto t_push = std::chrono::steady_clock::now();
 
     if (!targets.empty()) {
       auto target = targets.front();
@@ -135,6 +140,33 @@ int main(int argc, char * argv[])
         solver.reproject_armor(aim_xyza.head(3), aim_xyza[3], target.armor_type, target.name);
       tools::draw_points(img, image_points, {0, 0, 255});
     }
+    auto t_draw = std::chrono::steady_clock::now();
+
+    auto get_dt_ms = [&](auto t1, auto t2) {
+      return std::chrono::duration<double, std::milli>(t2 - t1).count();
+    };
+
+    cv::putText(
+      img, fmt::format("read: {:.1f}", get_dt_ms(t_start, t_read)), {10, 30},
+      cv::FONT_HERSHEY_SIMPLEX, 1, {0, 255, 0}, 2);
+    cv::putText(
+      img, fmt::format("gimbal: {:.1f}", get_dt_ms(t_read, t_gimbal)), {10, 60},
+      cv::FONT_HERSHEY_SIMPLEX, 1, {0, 255, 0}, 2);
+    cv::putText(
+      img, fmt::format("detect: {:.1f}", get_dt_ms(t_gimbal, t_detect)), {10, 90},
+      cv::FONT_HERSHEY_SIMPLEX, 1, {0, 255, 0}, 2);
+    cv::putText(
+      img, fmt::format("track: {:.1f}", get_dt_ms(t_detect, t_track)), {10, 120},
+      cv::FONT_HERSHEY_SIMPLEX, 1, {0, 255, 0}, 2);
+    cv::putText(
+      img, fmt::format("push: {:.1f}", get_dt_ms(t_track, t_push)), {10, 150},
+      cv::FONT_HERSHEY_SIMPLEX, 1, {0, 255, 0}, 2);
+    cv::putText(
+      img, fmt::format("draw: {:.1f}", get_dt_ms(t_push, t_draw)), {10, 180},
+      cv::FONT_HERSHEY_SIMPLEX, 1, {0, 255, 0}, 2);
+    cv::putText(
+      img, fmt::format("total: {:.1f}", get_dt_ms(t_start, t_draw)), {10, 210},
+      cv::FONT_HERSHEY_SIMPLEX, 1, {0, 255, 0}, 2);
 
     cv::resize(img, img, {}, 0.5, 0.5);  // 显示时缩小图片尺寸
     cv::imshow("reprojection", img);

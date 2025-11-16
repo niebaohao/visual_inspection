@@ -1,0 +1,109 @@
+# enemy_color: "red"
+enemy_color: "blue"
+
+#####-----神经网络参数-----#####
+yolo_name: yolov5
+classify_model: assets/tiny_resnet.onnx
+yolo11_model_path: assets/yolo11.xml
+yolov8_model_path: assets/yolov8.xml
+yolov5_model_path: assets/yolov5_0526.xml
+device: GPU
+min_confidence: 0.8
+use_traditional: true
+
+#####-----ROI-----#####
+roi: 
+  x: 420
+  y: 50
+  width: 600
+  height: 600
+
+use_roi: false
+
+#####-----传统方法参数-----#####
+threshold: 150
+max_angle_error: 45 # degree
+min_lightbar_ratio: 1.5
+max_lightbar_ratio: 20
+min_lightbar_length: 8
+min_armor_ratio: 1
+max_armor_ratio: 5
+max_side_ratio: 1.5
+max_rectangular_error: 25 # degree
+
+#####-----tracker参数-----#####
+min_detect_count: 5
+max_temp_lost_count: 15
+outpost_max_temp_lost_count: 75
+
+#####-----aimer参数-----#####
+yaw_offset: 0 # degree -2.5
+pitch_offset: 0 # degree 2
+comming_angle: 70 # degree
+leaving_angle: 30 # degree
+decision_speed: 4 # rad/s
+high_speed_delay_time: 0.035 # s
+low_speed_delay_time: 0.035 # s planner use this value
+
+#####-----shooter参数-----#####
+first_tolerance: 3 # 近距离射击容差，degree
+second_tolerance: 2 # 远距离射击容差，degree
+judge_distance: 2 #距离判断阈值
+auto_fire: true # 是否由自瞄控制射击
+
+camera_name: "hikrobot"
+exposure_ms: 1.5
+gain: 16.9
+vid_pid: "2bdf:0001"
+
+
+
+# 重投影误差: 0.2484px
+camera_matrix: [1782.3574548607339, 0, 726.21933418021774, 0, 1782.0059814404451, 572.59230590502102, 0, 0, 1]
+distort_coeffs: [-0.054277654553774583, 0.085424413733177496, 0.0010950163029845171, 0.0033328356447302836, 0]
+
+R_gimbal2imubody: [0, -1, 0, 1, 0, 0, 0, 0, 1]
+
+# 相机同理想情况的偏角: yaw-3.51 pitch-1.01 roll-0.70 degree
+# R_camera2gimbal: [0.061489756298705123, -0.016801843862963017, 0.99796628596016723, -0.9980333492133947, -0.013240140565813352, 0.061270976291319577, 0.012183748529077052, -0.99977117217921518, -0.017582933520265964]
+# t_camera2gimbal: [-0.050764870144279335, 0.0093781036587019147, 0.12260997812592198]
+
+
+# # 相机同理想情况的偏角: yaw-1.21 pitch-0.38 roll-1.23 degree
+# # 标定板到世界坐标系原点的水平距离: 1.91 m
+# # 标定板同竖直摆放时的偏角: yaw70.41 pitch1.81 roll-1.26 degree
+R_camera2gimbal: [0.021311959652309385, -0.0061667306168219846, 0.99975385561110908, -0.99954081424240704, -0.021675662813088321, 0.021173717322172065, 0.021539754859428936, -0.99974603628877312, -0.006625849793261372]
+t_camera2gimbal: [-0.069892898454763597, 0.0063444712157100461, 0.05]
+
+
+
+#####-----cboard参数-----#####
+quaternion_canid: 0x100
+bullet_speed_canid: 0x101
+send_canid: 0xff
+can_interface: "can0"
+
+#####-----gimbal参数-----#####
+com_port: "/dev/ttyACM0"
+yaw_kp: 0
+yaw_kd: 0
+pitch_kp: 0
+pitch_kd: 0
+
+#####-----planner-----#####
+fire_thresh: 0.0035
+
+max_yaw_acc: 50
+Q_yaw: [9e6, 0]
+R_yaw: [1]
+
+max_pitch_acc: 100
+Q_pitch: [9e6, 0]
+R_pitch: [1]
+
+#####-----buff_detector参数-----#####
+model: "assets/yolo11_buff_int8.xml"
+
+#####-----buff_aimer参数-----#####
+fire_gap_time: 0.700   # s
+predict_time: 0.120     # s
