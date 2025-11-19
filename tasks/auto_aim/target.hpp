@@ -55,6 +55,11 @@ private:
   tools::ExtendedKalmanFilter ekf_;
   std::chrono::steady_clock::time_point t_;
 
+  // Outpost specific
+  std::vector<double> dz_list_;
+  std::vector<bool> valid_configs_;
+  double last_z_;
+
   void update_ypda(const Armor & armor, int id);  // yaw pitch distance angle
 
   Eigen::Vector3d h_armor_xyz(const Eigen::VectorXd & x, int id) const;

@@ -47,6 +47,10 @@ Target::Target(
   };
 
   ekf_ = tools::ExtendedKalmanFilter(x0, P0, x_add);  //初始化滤波器（预测量、预测量协方差）
+
+  dz_list_ = {0, 0, 0, 0};
+  valid_configs_ = {true, true, true};
+  last_z_ = armor.xyz_in_world[2];
 }
 
 Target::Target(double x, double vyaw, double radius, double h) : armor_num_(4)
@@ -63,6 +67,9 @@ Target::Target(double x, double vyaw, double radius, double h) : armor_num_(4)
   };
 
   ekf_ = tools::ExtendedKalmanFilter(x0, P0, x_add);  //初始化滤波器（预测量、预测量协方差）
+  dz_list_ = {0, 0, 0, 0};
+  valid_configs_ = {true, true, true};
+  last_z_ = 0;
 }
 
 void Target::predict(std::chrono::steady_clock::time_point t)
@@ -178,6 +185,44 @@ void Target::update(const Armor & armor)
 
   if (is_switch_) switch_count_++;
 
+  if (is_switch_ && name == ArmorName::outpost) {
+    auto dz = armor.xyz_in_world[2] - last_z_;
+    // Config definitions (dz for id=0,1,2)
+    // Config 0: {-0.1, 0.1, 0.0}
+    // Config 1: {0.0, -0.1, 0.1}
+    // Config 2: {0.1, 0.0, -0.1}
+    const double configs[3][3] = {
+      {-0.1, 0.1, 0.0},
+      {0.0, -0.1, 0.1},
+      {0.1, 0.0, -0.1}};
+
+    for (int c = 0; c < 3; c++) {
+      if (!valid_configs_[c]) continue;
+      double expected_dz = configs[c][id] - configs[c][last_id];
+      if (std::abs(dz - expected_dz) > 0.05) {
+        valid_configs_[c] = false;
+      }
+    }
+
+    int valid_count = 0;
+    int valid_idx = -1;
+    for (int c = 0; c < 3; c++) {
+      if (valid_configs_[c]) {
+        valid_count++;
+        valid_idx = c;
+      }
+    }
+
+    if (valid_count == 1) {
+      dz_list_ = {configs[valid_idx][0], configs[valid_idx][1], configs[valid_idx][2], 0};
+      tools::logger()->info("[Target] Outpost config converged to {}", valid_idx);
+    } else if (valid_count == 0) {
+      valid_configs_ = {true, true, true};
+      tools::logger()->warn("[Target] Outpost config reset");
+    }
+  }
+
+  last_z_ = armor.xyz_in_world[2];
   last_id = id;
   update_count_++;
 
@@ -272,7 +317,7 @@ Eigen::Vector3d Target::h_armor_xyz(const Eigen::VectorXd & x, int id) const
   auto r = (use_l_h) ? x[8] + x[9] : x[8];
   auto armor_x = x[0] - r * std::cos(angle);
   auto armor_y = x[2] - r * std::sin(angle);
-  auto armor_z = (use_l_h) ? x[4] + x[10] : x[4];
+  auto armor_z = (use_l_h) ? x[4] + x[10] : x[4] + dz_list_[id];
 
   return {armor_x, armor_y, armor_z};
 }
