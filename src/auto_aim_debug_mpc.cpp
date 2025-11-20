@@ -12,6 +12,7 @@
 #include "tasks/auto_aim/solver.hpp"
 #include "tasks/auto_aim/tracker.hpp"
 #include "tasks/auto_aim/yolo.hpp"
+#include "tasks/auto_aim/detector.hpp"
 #include "tools/exiter.hpp"
 #include "tools/img_tools.hpp"
 #include "tools/logger.hpp"
@@ -23,7 +24,7 @@ using namespace std::chrono_literals;
 
 const std::string keys =
   "{help h usage ? |                        | 输出命令行参数说明}"
-  "{@config-path   | configs/standard3.yaml | 位置参数，yaml配置文件路径 }";
+  "{@config-path   | configs/sentry.yaml | 位置参数，yaml配置文件路径 }";
 
 int main(int argc, char * argv[])
 {
@@ -40,7 +41,9 @@ int main(int argc, char * argv[])
   io::Gimbal gimbal(config_path);
   io::Camera camera(config_path);
 
-  auto_aim::YOLO yolo(config_path, true);
+  // auto_aim::YOLO yolo(config_path, true);
+  auto_aim::Detector detector(config_path, true);
+
   auto_aim::Solver solver(config_path);
   auto_aim::Tracker tracker(config_path, solver);
   auto_aim::Planner planner(config_path);
@@ -107,22 +110,61 @@ int main(int argc, char * argv[])
   cv::Mat img;
   std::chrono::steady_clock::time_point t;
 
+  // 延迟统计变量
+  double avg_camera_delay = 0.0;
+  double avg_detect_delay = 0.0;
+  double avg_track_delay = 0.0;
+  double avg_total_delay = 0.0;
+  int frame_count = 0;
+  const double alpha = 0.1; // 指数移动平均的平滑因子
+
   while (!exiter.exit()) {
-    auto t_start = std::chrono::steady_clock::now();
+    auto loop_start = std::chrono::steady_clock::now();
+    
+    // 相机读取计时
+    auto camera_start = std::chrono::steady_clock::now();
     camera.read(img, t);
-    auto t_read = std::chrono::steady_clock::now();
+    auto camera_end = std::chrono::steady_clock::now();
+    double camera_delay = std::chrono::duration<double, std::milli>(camera_end - camera_start).count();
+    
     auto q = gimbal.q(t);
     solver.set_R_gimbal2world(q);
-    auto t_gimbal = std::chrono::steady_clock::now();
-    auto armors = yolo.detect(img);
-    auto t_detect = std::chrono::steady_clock::now();
+    
+    // 检测计时
+    auto detect_start = std::chrono::steady_clock::now();
+    // auto armors = yolo.detect(img);
+    auto armors = detector.detect(img);
+    auto detect_end = std::chrono::steady_clock::now();
+    double detect_delay = std::chrono::duration<double, std::milli>(detect_end - detect_start).count();
+    
+    // 跟踪计时
+    auto track_start = std::chrono::steady_clock::now();
     auto targets = tracker.track(armors, t);
-    auto t_track = std::chrono::steady_clock::now();
+    auto track_end = std::chrono::steady_clock::now();
+    double track_delay = std::chrono::duration<double, std::milli>(track_end - track_start).count();
+    
     if (!targets.empty())
       target_queue.push(targets.front());
     else
       target_queue.push(std::nullopt);
-    auto t_push = std::chrono::steady_clock::now();
+
+    // 总延迟计算
+    auto loop_end = std::chrono::steady_clock::now();
+    double total_delay = std::chrono::duration<double, std::milli>(loop_end - loop_start).count();
+    
+    // 使用指数移动平均更新延迟统计
+    if (frame_count == 0) {
+      avg_camera_delay = camera_delay;
+      avg_detect_delay = detect_delay;
+      avg_track_delay = track_delay;
+      avg_total_delay = total_delay;
+    } else {
+      avg_camera_delay = alpha * camera_delay + (1 - alpha) * avg_camera_delay;
+      avg_detect_delay = alpha * detect_delay + (1 - alpha) * avg_detect_delay;
+      avg_track_delay = alpha * track_delay + (1 - alpha) * avg_track_delay;
+      avg_total_delay = alpha * total_delay + (1 - alpha) * avg_total_delay;
+    }
+    frame_count++;
 
     if (!targets.empty()) {
       auto target = targets.front();
@@ -140,35 +182,35 @@ int main(int argc, char * argv[])
         solver.reproject_armor(aim_xyza.head(3), aim_xyza[3], target.armor_type, target.name);
       tools::draw_points(img, image_points, {0, 0, 255});
     }
-    auto t_draw = std::chrono::steady_clock::now();
-
-    auto get_dt_ms = [&](auto t1, auto t2) {
-      return std::chrono::duration<double, std::milli>(t2 - t1).count();
-    };
-
-    cv::putText(
-      img, fmt::format("read: {:.1f}", get_dt_ms(t_start, t_read)), {10, 30},
-      cv::FONT_HERSHEY_SIMPLEX, 1, {0, 255, 0}, 2);
-    cv::putText(
-      img, fmt::format("gimbal: {:.1f}", get_dt_ms(t_read, t_gimbal)), {10, 60},
-      cv::FONT_HERSHEY_SIMPLEX, 1, {0, 255, 0}, 2);
-    cv::putText(
-      img, fmt::format("detect: {:.1f}", get_dt_ms(t_gimbal, t_detect)), {10, 90},
-      cv::FONT_HERSHEY_SIMPLEX, 1, {0, 255, 0}, 2);
-    cv::putText(
-      img, fmt::format("track: {:.1f}", get_dt_ms(t_detect, t_track)), {10, 120},
-      cv::FONT_HERSHEY_SIMPLEX, 1, {0, 255, 0}, 2);
-    cv::putText(
-      img, fmt::format("push: {:.1f}", get_dt_ms(t_track, t_push)), {10, 150},
-      cv::FONT_HERSHEY_SIMPLEX, 1, {0, 255, 0}, 2);
-    cv::putText(
-      img, fmt::format("draw: {:.1f}", get_dt_ms(t_push, t_draw)), {10, 180},
-      cv::FONT_HERSHEY_SIMPLEX, 1, {0, 255, 0}, 2);
-    cv::putText(
-      img, fmt::format("total: {:.1f}", get_dt_ms(t_start, t_draw)), {10, 210},
-      cv::FONT_HERSHEY_SIMPLEX, 1, {0, 255, 0}, 2);
 
     cv::resize(img, img, {}, 0.5, 0.5);  // 显示时缩小图片尺寸
+    
+    // 在图像上显示延迟统计信息
+    int text_y = 30;
+    int text_line_height = 30;
+    cv::Scalar text_color(0, 255, 255); // 黄色
+    int text_thickness = 2;
+    double font_scale = 0.7;
+    
+    cv::putText(img, fmt::format("Camera: {:.2f} ms", avg_camera_delay), 
+                cv::Point(10, text_y), cv::FONT_HERSHEY_SIMPLEX, font_scale, text_color, text_thickness);
+    text_y += text_line_height;
+    
+    cv::putText(img, fmt::format("Detect: {:.2f} ms", avg_detect_delay), 
+                cv::Point(10, text_y), cv::FONT_HERSHEY_SIMPLEX, font_scale, text_color, text_thickness);
+    text_y += text_line_height;
+    
+    cv::putText(img, fmt::format("Track: {:.2f} ms", avg_track_delay), 
+                cv::Point(10, text_y), cv::FONT_HERSHEY_SIMPLEX, font_scale, text_color, text_thickness);
+    text_y += text_line_height;
+    
+    cv::putText(img, fmt::format("Total: {:.2f} ms", avg_total_delay), 
+                cv::Point(10, text_y), cv::FONT_HERSHEY_SIMPLEX, font_scale, text_color, text_thickness);
+    text_y += text_line_height;
+    
+    cv::putText(img, fmt::format("FPS: {:.1f}", 1000.0 / avg_total_delay), 
+                cv::Point(10, text_y), cv::FONT_HERSHEY_SIMPLEX, font_scale, text_color, text_thickness);
+    
     cv::imshow("reprojection", img);
     auto key = cv::waitKey(1);
     if (key == 'q') break;
