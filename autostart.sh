@@ -1,8 +1,3 @@
-sleep 5
-cd ~/Desktop/sp_vision_25/
-screen \
-    -L \
-    -Logfile logs/$(date "+%Y-%m-%d_%H-%M-%S").screenlog \
-    -d \
-    -m \
-    bash -c "./watchdog.sh"
+
+cd /home/shark/JNU_vision_26/
+bash -c "./build/auto_aim_debug_mpc configs/hero.yaml"
