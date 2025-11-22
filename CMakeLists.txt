@@ -2,6 +2,8 @@ cmake_minimum_required(VERSION 3.16.3)
 
 project(sp_vision)
 
+enable_language(CUDA)
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_BUILD_TYPE Release)
 message(STATUS "--------------------CMAKE_BUILD_TYPE: ${CMAKE_BUILD_TYPE}--------------------")
@@ -15,9 +17,31 @@ find_package(nlohmann_json REQUIRED)
 set(OpenVINO_DIR "/opt/intel/openvino_2024.6.0/runtime/cmake/")
 find_package(OpenVINO REQUIRED)
 
+find_library(NVINFER_LIB nvinfer)
+find_library(NVONNXPARSER_LIB nvonnxparser)
+find_path(NVINFER_INCLUDE_DIR NvInfer.h)
+
+find_path(
+    CUDA_INCLUDE_DIR
+    cuda_runtime_api.h
+    HINTS /usr/local/cuda/include /usr/local/cuda-12.6/include)
+
+find_library(
+    CUDA_CUDART_LIBRARY
+    cudart
+    HINTS /usr/local/cuda/lib64 /usr/local/cuda-12.6/lib64)
+
+if(NOT CUDA_INCLUDE_DIR OR NOT CUDA_CUDART_LIBRARY)
+    message(FATAL_ERROR "CUDA toolkit headers or libraries not found. Set CUDA_HOME if installed in a custom path.")
+endif()
+
+set(CUDA_LIBRARIES ${CUDA_CUDART_LIBRARY})
+
 include_directories(${EIGEN3_INCLUDE_DIR})
 include_directories(${OpenCV_INCLUDE_DIRS})
 include_directories(${PROJECT_SOURCE_DIR})
+include_directories(${CUDA_INCLUDE_DIR})
+include_directories(${NVINFER_INCLUDE_DIR})
 
 
 add_subdirectory(tools)

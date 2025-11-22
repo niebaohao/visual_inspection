@@ -18,6 +18,9 @@ add_library(auto_aim OBJECT
     shooter.cpp
     yolo.cpp
     yolos/yolov5.cpp
+    yolos/yolov5_trt.cpp
+    yolos/yolov5_trt_decode.cu
+    yolos/yolov5_trt_preprocess.cu
     yolos/yolov8.cpp
     yolos/yolo11.cpp
     multithread/commandgener.cpp
@@ -25,4 +28,9 @@ add_library(auto_aim OBJECT
     planner/planner.cpp
 )
 
-target_link_libraries(auto_aim io openvino::runtime tinympcstatic)
+set_source_files_properties(
+    yolos/yolov5_trt_decode.cu
+    yolos/yolov5_trt_preprocess.cu
+    PROPERTIES CUDA_STANDARD 17)
+
+target_link_libraries(auto_aim io openvino::runtime tinympcstatic ${CUDA_LIBRARIES} ${NVINFER_LIB} ${NVONNXPARSER_LIB})

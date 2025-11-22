@@ -215,10 +215,10 @@ void Target::update(const Armor & armor)
 
     if (valid_count == 1) {
       dz_list_ = {configs[valid_idx][0], configs[valid_idx][1], configs[valid_idx][2], 0};
-      tools::logger()->info("[Target] Outpost config converged to {}", valid_idx);
+    //   tools::logger()->info("[Target] Outpost config converged to {}", valid_idx);
     } else if (valid_count == 0) {
       valid_configs_ = {true, true, true};
-      tools::logger()->warn("[Target] Outpost config reset");
+    //   tools::logger()->warn("[Target] Outpost config reset");
     }
   }
 

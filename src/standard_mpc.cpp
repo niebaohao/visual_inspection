@@ -66,6 +66,8 @@ int main(int argc, char * argv[])
 
   std::atomic<io::GimbalMode> mode{io::GimbalMode::IDLE};
   auto last_mode{io::GimbalMode::IDLE};
+  auto last_fps_log = std::chrono::steady_clock::now();
+  size_t frame_counter = 0;
 
   auto plan_thread = std::thread([&]() {
     auto t0 = std::chrono::steady_clock::now();
@@ -96,6 +98,15 @@ int main(int argc, char * argv[])
     }
 
     camera.read(img, t);
+    ++frame_counter;
+    auto now = std::chrono::steady_clock::now();
+    auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - last_fps_log);
+    if (elapsed.count() >= 1000) {
+      auto fps = static_cast<double>(frame_counter) / (elapsed.count() / 1000.0);
+      tools::logger()->info("standard_mpc fps: {:.2f}", fps);
+      frame_counter = 0;
+      last_fps_log = now;
+    }
     auto q = gimbal.q(t);
     auto gs = gimbal.state();
     recorder.record(img, q, t);

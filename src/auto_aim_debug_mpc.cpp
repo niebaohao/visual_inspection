@@ -41,8 +41,8 @@ int main(int argc, char * argv[])
   io::Gimbal gimbal(config_path);
   io::Camera camera(config_path);
 
-  // auto_aim::YOLO yolo(config_path, true);
-  auto_aim::Detector detector(config_path, true);
+  auto_aim::YOLO yolo(config_path, true);
+//   auto_aim::Detector detector(config_path, true);
 
   auto_aim::Solver solver(config_path);
   auto_aim::Tracker tracker(config_path, solver);
@@ -132,8 +132,8 @@ int main(int argc, char * argv[])
     
     // 检测计时
     auto detect_start = std::chrono::steady_clock::now();
-    // auto armors = yolo.detect(img);
-    auto armors = detector.detect(img);
+    auto armors = yolo.detect(img);
+    // auto armors = detector.detect(img);
     auto detect_end = std::chrono::steady_clock::now();
     double detect_delay = std::chrono::duration<double, std::milli>(detect_end - detect_start).count();
     
