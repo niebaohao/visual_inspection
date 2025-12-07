@@ -1,12 +1,12 @@
-# enemy_color: "red"
-enemy_color: "blue"
+enemy_color: "red"
+# enemy_color: "blue"
 
 #####-----神经网络参数-----#####
-yolo_name: yolov5
+yolo_name: yolov5_trt
 classify_model: assets/tiny_resnet.onnx
 yolo11_model_path: assets/yolo11.xml
 yolov8_model_path: assets/yolov8.xml
-yolov5_model_path: assets/yolov5_0526.xml
+yolov5_model_path: assets/0526.engine
 device: GPU
 min_confidence: 0.8
 use_traditional: true
@@ -37,13 +37,13 @@ max_temp_lost_count: 15
 outpost_max_temp_lost_count: 75
 
 #####-----aimer参数-----#####
-yaw_offset: 0 # degree -2.5
+yaw_offset: -1 # degree -2.5
 pitch_offset: 0 # degree 2
-comming_angle: 70 # degree
-leaving_angle: 30 # degree
+comming_angle: 60 # degree
+leaving_angle: 20 # degree
 decision_speed: 4 # rad/s
-high_speed_delay_time: 0.035 # s
-low_speed_delay_time: 0.035 # s planner use this value
+high_speed_delay_time: 0.03 # s
+low_speed_delay_time: 0.03 # s planner use this value
 
 #####-----shooter参数-----#####
 first_tolerance: 3 # 近距离射击容差，degree
@@ -64,17 +64,25 @@ distort_coeffs: [-0.054277654553774583, 0.085424413733177496, 0.0010950163029845
 
 R_gimbal2imubody: [0, -1, 0, 1, 0, 0, 0, 0, 1]
 
-# 相机同理想情况的偏角: yaw-3.51 pitch-1.01 roll-0.70 degree
-# R_camera2gimbal: [0.061489756298705123, -0.016801843862963017, 0.99796628596016723, -0.9980333492133947, -0.013240140565813352, 0.061270976291319577, 0.012183748529077052, -0.99977117217921518, -0.017582933520265964]
-# t_camera2gimbal: [-0.050764870144279335, 0.0093781036587019147, 0.12260997812592198]
+
 
 
 # # 相机同理想情况的偏角: yaw-1.21 pitch-0.38 roll-1.23 degree
 # # 标定板到世界坐标系原点的水平距离: 1.91 m
 # # 标定板同竖直摆放时的偏角: yaw70.41 pitch1.81 roll-1.26 degree
 R_camera2gimbal: [0.021311959652309385, -0.0061667306168219846, 0.99975385561110908, -0.99954081424240704, -0.021675662813088321, 0.021173717322172065, 0.021539754859428936, -0.99974603628877312, -0.006625849793261372]
-t_camera2gimbal: [-0.069892898454763597, 0.0063444712157100461, 0.05]
+#t_camera2gimbal: [-0.069892898454763597, 0.0063444712157100461, 0.05]
 
+# 相机同理想情况的偏角: yaw-1.49 pitch-0.06 roll-4.15 degree
+# 标定板到世界坐标系原点的水平距离: 3.85 m
+# 标定板同竖直摆放时的偏角: yaw-56.42 pitch-1.38 roll-4.60 degree
+#R_camera2gimbal: [0.026014092342257527, 0.00091349087543443651, 0.99966115886035545, -0.99703648335794104, -0.072399097808423865, 0.026011948980347772, 0.072398327693659531, -0.99737532362242987, -0.00097261308586173796]
+t_camera2gimbal: [-0.069892898454763597, -0.05339819654742137, 0.0523357753636]
+
+
+# 相机同理想情况的偏角: yaw-6.58 pitch2.02 roll-4.80 degree
+#R_camera2gimbal: [0.11131946365433509, 0.04451760502401212, 0.99278706672409722, -0.99026300211572527, -0.079058605428266482, 0.11458151486382373, 0.083589255604187271, -0.99587545393521149, 0.035283375644546089]
+#t_camera2gimbal: [-0.16451175927297917, -0.006622153645788614, 0.20250118832962438]
 
 
 #####-----cboard参数-----#####
@@ -102,7 +110,7 @@ Q_pitch: [9e6, 0]
 R_pitch: [1]
 
 #####-----buff_detector参数-----#####
-model: "assets/yolo11_buff_int8.xml"
+model: "assets/yolo11n_pose_train1.onnx"
 
 #####-----buff_aimer参数-----#####
 fire_gap_time: 0.700   # s

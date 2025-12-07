@@ -79,11 +79,18 @@ std::list<Target> Tracker::track(
   }
 
   // 收敛效果检测：
-  if (
-    std::accumulate(
-      target_.ekf().recent_nis_failures.begin(), target_.ekf().recent_nis_failures.end(), 0) >=
-    (0.4 * target_.ekf().window_size)) {
-    tools::logger()->debug("[Target] Bad Converge Found!");
+  double threshold = 0.6;
+  if (target_.name == ArmorName::outpost) {
+    threshold = 0.6;
+  }
+
+  int recent_failures = std::accumulate(
+    target_.ekf().recent_nis_failures.begin(), target_.ekf().recent_nis_failures.end(), 0);
+
+  if (recent_failures >= (threshold * target_.ekf().window_size)) {
+    tools::logger()->warn(
+      "[Target] Bad Converge Found! Name: {} Failures: {}/{}", ARMOR_NAMES[target_.name],
+      recent_failures, target_.ekf().window_size);
     state_ = "lost";
     return {};
   }

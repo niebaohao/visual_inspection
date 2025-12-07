@@ -116,9 +116,15 @@ int main(int argc, char * argv[])
     if (mode.load() == io::GimbalMode::AUTO_AIM) {
       auto armors = yolo.detect(img);
       auto targets = tracker.track(armors, t);
-      if (!targets.empty())
+      if (!targets.empty()) {
         target_queue.push(targets.front());
-      else
+        auto & target = targets.front();
+        // if (target.ekf().data.find("nis") != target.ekf().data.end()) {
+        //   tools::logger()->info(
+        //     "NIS: {:.2f} Failures: {:.2f}", target.ekf().data.at("nis"),
+        //     target.ekf().data.at("recent_nis_failures"));
+        // }
+      } else
         target_queue.push(std::nullopt);
     }
 
