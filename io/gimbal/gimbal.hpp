@@ -25,6 +25,7 @@ struct __attribute__((packed)) GimbalToVision
   float pitch_vel;
   float bullet_speed;
   uint16_t bullet_count;  // 子弹累计发送次数
+  uint8_t enemy_color;    // 0: 蓝方, 1: 红方
   uint16_t crc16;
 };
 
@@ -40,6 +41,7 @@ struct __attribute__((packed)) VisionToGimbal
   float pitch;
   float pitch_vel;
   float pitch_acc;
+  uint8_t target_id;
   uint16_t crc16;
 };
 
@@ -61,6 +63,7 @@ struct GimbalState
   float pitch_vel;
   float bullet_speed;
   uint16_t bullet_count;
+  uint8_t enemy_color;
 };
 
 class Gimbal
@@ -76,7 +79,7 @@ public:
   Eigen::Quaterniond q(std::chrono::steady_clock::time_point t);
 
   void send(
-    bool control, bool fire, float yaw, float yaw_vel, float yaw_acc, float pitch, float pitch_vel,
+    bool control, bool fire, int target_id, float yaw, float yaw_vel, float yaw_acc, float pitch, float pitch_vel,
     float pitch_acc);
 
   void send(io::VisionToGimbal VisionToGimbal);

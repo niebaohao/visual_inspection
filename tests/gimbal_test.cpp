@@ -74,7 +74,7 @@ int main(int argc, char * argv[])
     }
     fire_count++;
 
-    gimbal.send(true, test_fire && fire, 1, 0, 0, 0, 0, 0);
+    gimbal.send(true, test_fire && fire, 0, 1, 0, 0, 0, 0, 0);
 
     nlohmann::json data;
     data["q_yaw"] = ypr[0];
@@ -93,7 +93,7 @@ int main(int argc, char * argv[])
     std::this_thread::sleep_for(9ms);
   }
 
-  gimbal.send(false, false, 0, 0, 0, 0, 0, 0);
+  gimbal.send(false, false, 0, 0, 0, 0, 0, 0, 0);
 
   return 0;
 }

@@ -46,7 +46,7 @@ int main(int argc, char * argv[])
     auto plan = planner.plan(target, gs.bullet_speed);
 
     gimbal.send(
-      plan.control, plan.fire, plan.yaw, plan.yaw_vel, plan.yaw_acc, plan.pitch, plan.pitch_vel,
+      plan.control, plan.fire, 0, plan.yaw, plan.yaw_vel, plan.yaw_acc, plan.pitch, plan.pitch_vel,
       plan.pitch_acc);
 
     nlohmann::json data;
@@ -73,7 +73,7 @@ int main(int argc, char * argv[])
     std::this_thread::sleep_for(10ms);
   }
 
-  gimbal.send(false, false, 0, 0, 0, 0, 0, 0);
+  gimbal.send(false, false, 0, 0, 0, 0, 0, 0, 0);
 
   return 0;
 }

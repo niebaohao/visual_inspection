@@ -29,6 +29,8 @@ public:
     const std::vector<omniperception::DetectionResult> & detection_queue, std::list<Armor> & armors,
     std::chrono::steady_clock::time_point t, bool use_enemy_color = true);
 
+  void set_enemy_color(Color color) { enemy_color_ = color; }
+
 private:
   Solver & solver_;
   Color enemy_color_;

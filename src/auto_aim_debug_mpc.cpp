@@ -61,8 +61,23 @@ int main(int argc, char * argv[])
       auto gs = gimbal.state();
       auto plan = planner.plan(target, gs.bullet_speed);
 
+      int target_id = 0;
+      if (target.has_value()) {
+        switch (target->name) {
+          case auto_aim::ArmorName::one: target_id = 1; break;
+          case auto_aim::ArmorName::two: target_id = 2; break;
+          case auto_aim::ArmorName::three: target_id = 3; break;
+          case auto_aim::ArmorName::four: target_id = 4; break;
+          case auto_aim::ArmorName::five: target_id = 5; break;
+          case auto_aim::ArmorName::sentry: target_id = 7; break;
+          case auto_aim::ArmorName::outpost: target_id = 8; break;
+          case auto_aim::ArmorName::base: target_id = 9; break;
+          default: target_id = 0; break;
+        }
+      }
+
       gimbal.send(
-        plan.control, plan.fire, plan.yaw, plan.yaw_vel, plan.yaw_acc, plan.pitch, plan.pitch_vel,
+        plan.control, plan.fire, target_id, plan.yaw, plan.yaw_vel, plan.yaw_acc, plan.pitch, plan.pitch_vel,
         plan.pitch_acc);
 
       auto fired = gs.bullet_count > last_bullet_count;
@@ -129,6 +144,12 @@ int main(int argc, char * argv[])
     
     auto q = gimbal.q(t);
     solver.set_R_gimbal2world(q);
+
+    auto gs = gimbal.state();
+    if (gs.enemy_color == 0)
+      tracker.set_enemy_color(auto_aim::Color::blue);
+    else if (gs.enemy_color == 1)
+      tracker.set_enemy_color(auto_aim::Color::red);
     
     // 检测计时
     auto detect_start = std::chrono::steady_clock::now();
@@ -218,7 +239,7 @@ int main(int argc, char * argv[])
 
   quit = true;
   if (plan_thread.joinable()) plan_thread.join();
-  gimbal.send(false, false, 0, 0, 0, 0, 0, 0);
+  gimbal.send(false, false, 0, 0, 0, 0, 0, 0, 0);
 
   return 0;
 }

@@ -87,6 +87,7 @@ Eigen::Quaterniond Gimbal::q(std::chrono::steady_clock::time_point t)
 void Gimbal::send(io::VisionToGimbal VisionToGimbal)
 {
   tx_data_.mode = VisionToGimbal.mode;
+  tx_data_.target_id = VisionToGimbal.target_id;
   tx_data_.yaw = VisionToGimbal.yaw;
   tx_data_.yaw_vel = VisionToGimbal.yaw_vel;
   tx_data_.yaw_acc = VisionToGimbal.yaw_acc;
@@ -104,10 +105,11 @@ void Gimbal::send(io::VisionToGimbal VisionToGimbal)
 }
 
 void Gimbal::send(
-  bool control, bool fire, float yaw, float yaw_vel, float yaw_acc, float pitch, float pitch_vel,
+  bool control, bool fire, int target_id, float yaw, float yaw_vel, float yaw_acc, float pitch, float pitch_vel,
   float pitch_acc)
 {
   tx_data_.mode = control ? (fire ? 2 : 1) : 0;
+  tx_data_.target_id = static_cast<uint8_t>(target_id);
   tx_data_.yaw = yaw;
   tx_data_.yaw_vel = yaw_vel;
   tx_data_.yaw_acc = yaw_acc;
@@ -180,6 +182,7 @@ void Gimbal::read_thread()
     state_.pitch_vel = rx_data_.pitch_vel;
     state_.bullet_speed = rx_data_.bullet_speed;
     state_.bullet_count = rx_data_.bullet_count;
+    state_.enemy_color = rx_data_.enemy_color;
 
     switch (rx_data_.mode) {
       case 0:

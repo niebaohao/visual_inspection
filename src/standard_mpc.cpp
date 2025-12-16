@@ -79,8 +79,23 @@ int main(int argc, char * argv[])
         auto gs = gimbal.state();
         auto plan = planner.plan(target, gs.bullet_speed);
 
+        int target_id = 0;
+        if (target.has_value()) {
+          switch (target->name) {
+            case auto_aim::ArmorName::one: target_id = 1; break;
+            case auto_aim::ArmorName::two: target_id = 2; break;
+            case auto_aim::ArmorName::three: target_id = 3; break;
+            case auto_aim::ArmorName::four: target_id = 4; break;
+            case auto_aim::ArmorName::five: target_id = 5; break;
+            case auto_aim::ArmorName::sentry: target_id = 7; break;
+            case auto_aim::ArmorName::outpost: target_id = 8; break;
+            case auto_aim::ArmorName::base: target_id = 9; break;
+            default: target_id = 0; break;
+          }
+        }
+
         gimbal.send(
-          plan.control, plan.fire, plan.yaw, plan.yaw_vel, plan.yaw_acc, plan.pitch, plan.pitch_vel,
+          plan.control, plan.fire, target_id, plan.yaw, plan.yaw_vel, plan.yaw_acc, plan.pitch, plan.pitch_vel,
           plan.pitch_acc);
 
         std::this_thread::sleep_for(10ms);
@@ -109,6 +124,11 @@ int main(int argc, char * argv[])
     }
     auto q = gimbal.q(t);
     auto gs = gimbal.state();
+    if (gs.enemy_color == 0)
+      tracker.set_enemy_color(auto_aim::Color::blue);
+    else if (gs.enemy_color == 1)
+      tracker.set_enemy_color(auto_aim::Color::red);
+
     recorder.record(img, q, t);
     solver.set_R_gimbal2world(q);
 
@@ -147,16 +167,16 @@ int main(int argc, char * argv[])
         buff_plan = buff_aimer.mpc_aim(target_copy, t, gs, true);
       }
       gimbal.send(
-        buff_plan.control, buff_plan.fire, buff_plan.yaw, buff_plan.yaw_vel, buff_plan.yaw_acc,
+        buff_plan.control, buff_plan.fire, 0, buff_plan.yaw, buff_plan.yaw_vel, buff_plan.yaw_acc,
         buff_plan.pitch, buff_plan.pitch_vel, buff_plan.pitch_acc);
 
     } else
-      gimbal.send(false, false, 0, 0, 0, 0, 0, 0);
+      gimbal.send(false, false, 0, 0, 0, 0, 0, 0, 0);
   }
 
   quit = true;
   if (plan_thread.joinable()) plan_thread.join();
-  gimbal.send(false, false, 0, 0, 0, 0, 0, 0);
+  gimbal.send(false, false, 0, 0, 0, 0, 0, 0, 0);
 
   return 0;
 }
