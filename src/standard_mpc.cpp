@@ -39,7 +39,7 @@ int main(int argc, char * argv[])
 
   tools::Exiter exiter;
   tools::Plotter plotter;
-  tools::Recorder recorder;
+  // tools::Recorder recorder;
 
   io::Gimbal gimbal(config_path);
   io::Camera camera(config_path);
@@ -129,7 +129,7 @@ int main(int argc, char * argv[])
     else if (gs.enemy_color == 1)
       tracker.set_enemy_color(auto_aim::Color::red);
 
-    recorder.record(img, q, t);
+    // recorder.record(img, q, t);
     solver.set_R_gimbal2world(q);
 
     /// 自瞄

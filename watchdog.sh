@@ -21,7 +21,7 @@ while true; do
     # 使用进程替换 >(...) 来实时分析输出
     # 1. 打印原始输出 (echo "$line")
     # 2. 检测 "FPS" 关键字并更新心跳文件
-    ./build/standard_mpc configs/standard5.yaml > >(while read -r line; do 
+    ./build/standard_mpc configs/balance1.yaml > >(while read -r line; do 
         echo "$line"
         if [[ "$line" == *"fps"* ]]; then
             touch "$HEARTBEAT_FILE"
