@@ -37,17 +37,17 @@ max_temp_lost_count: 15
 outpost_max_temp_lost_count: 75
 
 #####-----aimer参数-----#####
-yaw_offset: -1 # degree -2.5
+yaw_offset: 0 # degree -2.5
 pitch_offset: 0 # degree 2
 comming_angle: 60 # degree
 leaving_angle: 20 # degree
 decision_speed: 4 # rad/s
 high_speed_delay_time: 0.03 # s
-low_speed_delay_time: 0.03 # s planner use this value
+low_speed_delay_time: 0.01 # s planner use this value
 
 #####-----shooter参数-----#####
 first_tolerance: 3 # 近距离射击容差，degree
-second_tolerance: 2 # 远距离射击容差，degree
+second_tolerance: 1 # 远距离射击容差，degree
 judge_distance: 2 #距离判断阈值
 auto_fire: true # 是否由自瞄控制射击
 
@@ -59,8 +59,8 @@ vid_pid: "2bdf:0001"
 
 
 # 重投影误差: 0.2565px
-camera_matrix: [1619.6950451920777, 0, 814.62823130995639, 0, 1616.3628178862739, 596.32418251236209, 0, 0, 1]
-distort_coeffs: [-0.089778816622307758, 0.041308611663450914, 0.0037467892894960469, 0.01064111943715791, 0]
+camera_matrix: [1782.3574548607339, 0, 726.21933418021774, 0, 1782.0059814404451, 572.59230590502102, 0, 0, 1]
+distort_coeffs: [-0.054277654553774583, 0.085424413733177496, 0.0010950163029845171, 0.0033328356447302836, 0]
 
 #####-----工业相机标定参数-----#####
 R_gimbal2imubody: [1, 0, 0, 0, 1, 0, 0, 0, 1]
@@ -68,8 +68,8 @@ R_gimbal2imubody: [1, 0, 0, 0, 1, 0, 0, 0, 1]
 
 
 
-R_camera2gimbal: [-0.024637817468354441, -0.079882856194328916, 0.99649972766510719, -0.9989410896125055, -0.036774834158862749, -0.027646176161779324, 0.038854567738889768, -0.99612566519431922, -0.078892215756685147]
-t_camera2gimbal: [-0.17504463635412176, 0.029212271911677117, 0.13069027454008772]
+R_camera2gimbal: [0.0130896, -0.0305359, 0.999448, -0.9999143, -0.0003998, 0.0130835, 0.0, -0.9995336, -0.0305385]
+t_camera2gimbal: [-0.05, 0.0, 0.065]
 
 
 
