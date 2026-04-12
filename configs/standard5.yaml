@@ -99,7 +99,7 @@ pitch_kp: 0
 pitch_kd: 0
 
 #####-----planner-----#####
-fire_thresh: 0.0035
+fire_thresh: 0.005
 
 max_yaw_acc: 50
 Q_yaw: [9e6, 0]
