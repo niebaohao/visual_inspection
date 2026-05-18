@@ -1,5 +1,8 @@
 #include "target.hpp"
 
+#include <algorithm>
+#include <cmath>
+#include <limits>
 #include <numeric>
 
 #include "tools/logger.hpp"
@@ -7,6 +10,15 @@
 
 namespace auto_aim
 {
+namespace
+{
+constexpr double OUTPOST_DZ_CONFIGS[3][3] = {
+  {-0.1, 0.1, 0.0},
+  {0.0, -0.1, 0.1},
+  {0.1, 0.0, -0.1}};
+constexpr double OUTPOST_CONFIG_LOCK_SCORE = 0.08;
+}  // namespace
+
 Target::Target(
   const Armor & armor, std::chrono::steady_clock::time_point t, double radius, int armor_num,
   Eigen::VectorXd P0_dig)
@@ -49,8 +61,9 @@ Target::Target(
   ekf_ = tools::ExtendedKalmanFilter(x0, P0, x_add);  //初始化滤波器（预测量、预测量协方差）
 
   dz_list_ = {0, 0, 0, 0};
-  valid_configs_ = {true, true, true};
   last_z_ = armor.xyz_in_world[2];
+  outpost_config_idx_ = -1;
+  outpost_config_scores_ = {0, 0, 0};
 }
 
 Target::Target(double x, double vyaw, double radius, double h) : armor_num_(4)
@@ -68,8 +81,9 @@ Target::Target(double x, double vyaw, double radius, double h) : armor_num_(4)
 
   ekf_ = tools::ExtendedKalmanFilter(x0, P0, x_add);  //初始化滤波器（预测量、预测量协方差）
   dz_list_ = {0, 0, 0, 0};
-  valid_configs_ = {true, true, true};
   last_z_ = 0;
+  outpost_config_idx_ = -1;
+  outpost_config_scores_ = {0, 0, 0};
 }
 
 void Target::predict(std::chrono::steady_clock::time_point t)
@@ -100,13 +114,15 @@ void Target::predict(double dt)
 
   // Piecewise White Noise Model
   // https://github.com/rlabbe/Kalman-and-Bayesian-Filters-in-Python/blob/master/07-Kalman-Filter-Math.ipynb
-  double v1, v2;
+  double v1, v2, vz;
   if (name == ArmorName::outpost) {
     v1 = 10;   // 前哨站加速度方差
     v2 = 0.1;  // 前哨站角加速度方差
+    vz = 0.02;
   } else {
     v1 = 100;  // 加速度方差
     v2 = 400;  // 角加速度方差
+    vz = v1;
   }
   auto a = dt * dt * dt * dt / 4;
   auto b = dt * dt * dt / 2;
@@ -118,8 +134,8 @@ void Target::predict(double dt)
     {b * v1, c * v1,      0,      0,      0,      0,      0,      0, 0, 0, 0},
     {     0,      0, a * v1, b * v1,      0,      0,      0,      0, 0, 0, 0},
     {     0,      0, b * v1, c * v1,      0,      0,      0,      0, 0, 0, 0},
-    {     0,      0,      0,      0, a * v1, b * v1,      0,      0, 0, 0, 0},
-    {     0,      0,      0,      0, b * v1, c * v1,      0,      0, 0, 0, 0},
+    {     0,      0,      0,      0, a * vz, b * vz,      0,      0, 0, 0, 0},
+    {     0,      0,      0,      0, b * vz, c * vz,      0,      0, 0, 0, 0},
     {     0,      0,      0,      0,      0,      0, a * v2, b * v2, 0, 0, 0},
     {     0,      0,      0,      0,      0,      0, b * v2, c * v2, 0, 0, 0},
     {     0,      0,      0,      0,      0,      0,      0,      0, 0, 0, 0},
@@ -136,8 +152,11 @@ void Target::predict(double dt)
   };
 
   // 前哨站转速特判
-  if (this->convergened() && this->name == ArmorName::outpost && std::abs(this->ekf_.x[7]) > 2)
-    this->ekf_.x[7] = this->ekf_.x[7] > 0 ? 2.51 : -2.51;
+  if (this->name == ArmorName::outpost) {
+    this->ekf_.x[5] = 0.0;
+    if (this->convergened() && std::abs(this->ekf_.x[7]) > 2)
+      this->ekf_.x[7] = this->ekf_.x[7] > 0 ? 2.51 : -2.51;
+  }
 
   ekf_.predict(F, Q, f);
 }
@@ -185,48 +204,78 @@ void Target::update(const Armor & armor)
 
   if (is_switch_) switch_count_++;
 
-  if (is_switch_ && name == ArmorName::outpost) {
-    auto dz = armor.xyz_in_world[2] - last_z_;
-    // Config definitions (dz for id=0,1,2)
-    // Config 0: {-0.1, 0.1, 0.0}
-    // Config 1: {0.0, -0.1, 0.1}
-    // Config 2: {0.1, 0.0, -0.1}
-    const double configs[3][3] = {
-      {-0.1, 0.1, 0.0},
-      {0.0, -0.1, 0.1},
-      {0.1, 0.0, -0.1}};
-
-    for (int c = 0; c < 3; c++) {
-      if (!valid_configs_[c]) continue;
-      double expected_dz = configs[c][id] - configs[c][last_id];
-      if (std::abs(dz - expected_dz) > 0.05) {
-        valid_configs_[c] = false;
-      }
-    }
-
-    int valid_count = 0;
-    int valid_idx = -1;
-    for (int c = 0; c < 3; c++) {
-      if (valid_configs_[c]) {
-        valid_count++;
-        valid_idx = c;
-      }
-    }
-
-    if (valid_count == 1) {
-      dz_list_ = {configs[valid_idx][0], configs[valid_idx][1], configs[valid_idx][2], 0};
-    //   tools::logger()->info("[Target] Outpost config converged to {}", valid_idx);
-    } else if (valid_count == 0) {
-      valid_configs_ = {true, true, true};
-    //   tools::logger()->warn("[Target] Outpost config reset");
-    }
-  }
+  if (name == ArmorName::outpost) update_outpost_dz_config(armor, id);
 
   last_z_ = armor.xyz_in_world[2];
   last_id = id;
   update_count_++;
 
   update_ypda(armor, id);
+  if (name == ArmorName::outpost) ekf_.x[5] = 0.0;
+}
+
+void Target::update_outpost_dz_config(const Armor & armor, int id)
+{
+  if (!is_switch_) {
+    if (outpost_config_idx_ < 0) {
+      set_outpost_dz_config(choose_outpost_config(armor, id), id);
+    }
+    return;
+  }
+
+  const double dz = armor.xyz_in_world[2] - last_z_;
+  for (int c = 0; c < 3; c++) {
+    const double expected_dz = OUTPOST_DZ_CONFIGS[c][id] - OUTPOST_DZ_CONFIGS[c][last_id];
+    outpost_config_scores_[c] += std::abs(dz - expected_dz);
+  }
+
+  const int config_idx = locked_outpost_config();
+  set_outpost_dz_config(config_idx, last_id);
+}
+
+void Target::set_outpost_dz_config(int config_idx, int anchor_id)
+{
+  if (config_idx < 0 || config_idx >= 3) return;
+
+  const double old_anchor_dz = dz_list_[anchor_id];
+  if (outpost_config_idx_ != config_idx) {
+    for (int i = 0; i < 3; i++) dz_list_[i] = OUTPOST_DZ_CONFIGS[config_idx][i];
+    dz_list_[3] = 0;
+    ekf_.x[4] += old_anchor_dz - dz_list_[anchor_id];
+    outpost_config_idx_ = config_idx;
+  }
+}
+
+int Target::choose_outpost_config(const Armor & armor, int id) const
+{
+  int best_config = 0;
+  double min_residual = std::numeric_limits<double>::max();
+
+  for (int c = 0; c < 3; c++) {
+    const double center_z = armor.xyz_in_world[2] - OUTPOST_DZ_CONFIGS[c][id];
+    const double residual = std::abs(center_z - ekf_.x[4]) + outpost_config_scores_[c];
+    if (residual < min_residual) {
+      min_residual = residual;
+      best_config = c;
+    }
+  }
+
+  return best_config;
+}
+
+int Target::locked_outpost_config() const
+{
+  const auto best_it =
+    std::min_element(outpost_config_scores_.begin(), outpost_config_scores_.end());
+  const int best_idx = static_cast<int>(std::distance(outpost_config_scores_.begin(), best_it));
+
+  std::vector<double> sorted_scores = outpost_config_scores_;
+  std::sort(sorted_scores.begin(), sorted_scores.end());
+  if (sorted_scores.size() >= 2 && sorted_scores[1] - sorted_scores[0] > OUTPOST_CONFIG_LOCK_SCORE) {
+    return best_idx;
+  }
+
+  return outpost_config_idx_ >= 0 ? outpost_config_idx_ : best_idx;
 }
 
 void Target::update_ypda(const Armor & armor, int id)

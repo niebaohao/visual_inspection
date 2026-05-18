@@ -43,13 +43,17 @@ private:
   std::string state_, pre_state_;
   Target target_;
   std::chrono::steady_clock::time_point last_timestamp_;
-  ArmorPriority omni_target_priority_;
+  int omni_target_rank_;
 
   void state_machine(bool found);
 
   bool set_target(std::list<Armor> & armors, std::chrono::steady_clock::time_point t);
 
   bool update_target(std::list<Armor> & armors, std::chrono::steady_clock::time_point t);
+
+  bool is_higher_priority(const Armor & armor, const Target & target) const;
+
+  void sort_armors(std::list<Armor> & armors) const;
 };
 
 }  // namespace auto_aim

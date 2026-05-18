@@ -16,7 +16,7 @@ Tracker::Tracker(const std::string & config_path, Solver & solver)
   state_{"lost"},
   pre_state_{"lost"},
   last_timestamp_(std::chrono::steady_clock::now()),
-  omni_target_priority_{ArmorPriority::fifth}
+  omni_target_rank_{static_cast<int>(ArmorPriority::fifth)}
 {
   auto yaml = YAML::LoadFile(config_path);
   enemy_color_ = (yaml["enemy_color"].as<std::string>() == "red") ? Color::red : Color::blue;
@@ -48,21 +48,16 @@ std::list<Target> Tracker::track(
   //            solver_.oupost_reprojection_error(a, -15 * CV_PI / 180.0);
   // });
 
-  // 优先选择靠近图像中心的装甲板
-  armors.sort([](const Armor & a, const Armor & b) {
-    cv::Point2f img_center(1440 / 2, 1080 / 2);  // TODO
-    auto distance_1 = cv::norm(a.center - img_center);
-    auto distance_2 = cv::norm(b.center - img_center);
-    return distance_1 < distance_2;
-  });
-
-  // 按优先级排序，优先级最高在首位(优先级越高数字越小，1的优先级最高)
-  armors.sort(
-    [](const auto_aim::Armor & a, const auto_aim::Armor & b) { return a.priority < b.priority; });
+  sort_armors(armors);
 
   bool found;
   if (state_ == "lost") {
     found = set_target(armors, t);
+  }
+
+  else if (state_ == "tracking" && !armors.empty() && is_higher_priority(armors.front(), target_)) {
+    found = set_target(armors, t);
+    tools::logger()->debug("auto_aim switch target to {}", ARMOR_NAMES[armors.front().name]);
   }
 
   else {
@@ -120,16 +115,8 @@ std::tuple<omniperception::DetectionResult, std::list<Target>> Tracker::track(
     state_ = "lost";
   }
 
-  // 优先选择靠近图像中心的装甲板
-  armors.sort([](const Armor & a, const Armor & b) {
-    cv::Point2f img_center(1440 / 2, 1080 / 2);  // TODO
-    auto distance_1 = cv::norm(a.center - img_center);
-    auto distance_2 = cv::norm(b.center - img_center);
-    return distance_1 < distance_2;
-  });
-
-  // 按优先级排序，优先级最高在首位(优先级越高数字越小，1的优先级最高)
-  armors.sort([](const Armor & a, const Armor & b) { return a.priority < b.priority; });
+  sort_armors(armors);
+  sort_armors(temp_target.armors);
 
   bool found;
   if (state_ == "lost") {
@@ -137,7 +124,7 @@ std::tuple<omniperception::DetectionResult, std::list<Target>> Tracker::track(
   }
 
   // 此时主相机画面中出现了优先级更高的装甲板，切换目标
-  else if (state_ == "tracking" && !armors.empty() && armors.front().priority < target_.priority) {
+  else if (state_ == "tracking" && !armors.empty() && is_higher_priority(armors.front(), target_)) {
     found = set_target(armors, t);
     tools::logger()->debug("auto_aim switch target to {}", ARMOR_NAMES[armors.front().name]);
   }
@@ -145,17 +132,17 @@ std::tuple<omniperception::DetectionResult, std::list<Target>> Tracker::track(
   // 此时全向感知相机画面中出现了优先级更高的装甲板，切换目标
   else if (
     state_ == "tracking" && !temp_target.armors.empty() &&
-    temp_target.armors.front().priority < target_.priority && target_.convergened()) {
+    is_higher_priority(temp_target.armors.front(), target_) && target_.convergened()) {
     state_ = "switching";
     switch_target = omniperception::DetectionResult{
       temp_target.armors, t, temp_target.delta_yaw, temp_target.delta_pitch};
-    omni_target_priority_ = temp_target.armors.front().priority;
+    omni_target_rank_ = static_cast<int>(temp_target.armors.front().priority);
     found = false;
     tools::logger()->debug("omniperception find higher priority target");
   }
 
   else if (state_ == "switching") {
-    found = !armors.empty() && armors.front().priority == omni_target_priority_;
+    found = !armors.empty() && static_cast<int>(armors.front().priority) == omni_target_rank_;
   }
 
   else if (state_ == "detecting" && pre_state_ == "switching") {
@@ -181,6 +168,27 @@ std::tuple<omniperception::DetectionResult, std::list<Target>> Tracker::track(
 
   std::list<Target> targets = {target_};
   return {switch_target, targets};
+}
+
+bool Tracker::is_higher_priority(const Armor & armor, const Target & target) const
+{
+  return armor.priority < target.priority;
+}
+
+void Tracker::sort_armors(std::list<Armor> & armors) const
+{
+  // 同优先级时仍选择靠近图像中心的装甲板。
+  armors.sort([](const Armor & a, const Armor & b) {
+    cv::Point2f img_center(1440 / 2, 1080 / 2);  // TODO
+    auto distance_1 = cv::norm(a.center - img_center);
+    auto distance_2 = cv::norm(b.center - img_center);
+    return distance_1 < distance_2;
+  });
+
+  // 优先级最高在首位(优先级越高数字越小)。
+  armors.sort([this](const Armor & a, const Armor & b) {
+    return a.priority < b.priority;
+  });
 }
 
 void Tracker::state_machine(bool found)
@@ -252,7 +260,7 @@ bool Tracker::set_target(std::list<Armor> & armors, std::chrono::steady_clock::t
   }
 
   else if (armor.name == ArmorName::outpost) {
-    Eigen::VectorXd P0_dig{{1, 64, 1, 64, 1, 81, 0.4, 100, 1e-4, 0, 0}};
+    Eigen::VectorXd P0_dig{{1, 64, 1, 64, 0.04, 1, 0.4, 100, 1e-4, 0, 0}};
     target_ = Target(armor, t, 0.2765, 3, P0_dig);
   }
 

@@ -57,10 +57,16 @@ private:
 
   // Outpost specific
   std::vector<double> dz_list_;
-  std::vector<bool> valid_configs_;
   double last_z_;
+  int outpost_config_idx_;
+  std::vector<double> outpost_config_scores_;
 
   void update_ypda(const Armor & armor, int id);  // yaw pitch distance angle
+
+  void update_outpost_dz_config(const Armor & armor, int id);
+  void set_outpost_dz_config(int config_idx, int anchor_id);
+  int choose_outpost_config(const Armor & armor, int id) const;
+  int locked_outpost_config() const;
 
   Eigen::Vector3d h_armor_xyz(const Eigen::VectorXd & x, int id) const;
   Eigen::MatrixXd h_jacobian(const Eigen::VectorXd & x, int id) const;
