@@ -23,6 +23,16 @@ void Logger::log(Severity severity, const char * msg) noexcept
   }
 }
 
+namespace
+{
+void normalize_base_armor_type(Armor & armor)
+{
+  if (armor.name == ArmorName::base) {
+    armor.type = ArmorType::small;
+  }
+}
+}  // namespace
+
 YOLOV5TRT::YOLOV5TRT(const std::string & config_path, bool debug)
 : debug_(debug), detector_(config_path, false)
 {
@@ -210,6 +220,8 @@ std::list<Armor> YOLOV5TRT::detect(const cv::Mat & raw_img, int frame_count)
       continue;
     }
 
+    normalize_base_armor_type(*it);
+
     if (!check_type(*it)) {
       it = armors.erase(it);
       continue;
@@ -393,8 +405,10 @@ bool YOLOV5TRT::check_name(const Armor & armor) const
 
 bool YOLOV5TRT::check_type(const Armor & armor) const
 {
+  if (armor.name == ArmorName::base) return armor.type == ArmorType::small;
+
   auto name_ok = (armor.type == ArmorType::small)
-                   ? (armor.name != ArmorName::one && armor.name != ArmorName::base)
+                   ? (armor.name != ArmorName::one)
                    : (armor.name != ArmorName::two && armor.name != ArmorName::sentry &&
                       armor.name != ArmorName::outpost);
   return name_ok;
