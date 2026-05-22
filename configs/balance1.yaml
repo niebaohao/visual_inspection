@@ -52,7 +52,7 @@ judge_distance: 2 #距离判断阈值
 auto_fire: true # 是否由自瞄控制射击
 
 camera_name: "hikrobot"
-exposure_ms: 1.0
+exposure_ms: 0.6
 gain: 16.9
 vid_pid: "2bdf:0001"
 
@@ -69,7 +69,7 @@ R_gimbal2imubody: [1, 0, 0, 0, 1, 0, 0, 0, 1]
 
 
 R_camera2gimbal: [-0.0130896, -0.0305359, 0.9994479, -0.9999143, 0.0003997, -0.0130835, 0.0, -0.9995335, -0.0305385]
-t_camera2gimbal: [-0.05, 0.0, 0.05]
+t_camera2gimbal: [-0.05, 0.0, 0.10]
 
 
 
