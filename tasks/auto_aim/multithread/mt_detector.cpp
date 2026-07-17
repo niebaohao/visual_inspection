@@ -2,6 +2,8 @@
 
 #include <yaml-cpp/yaml.h>
 
+#include <stdexcept>
+
 namespace auto_aim
 {
 namespace multithread
@@ -12,6 +14,9 @@ MultiThreadDetector::MultiThreadDetector(const std::string & config_path, bool d
 {
   auto yaml = YAML::LoadFile(config_path);
   auto yolo_name = yaml["yolo_name"].as<std::string>();
+  if (yolo_name == "yolo26_trt") {
+    throw std::runtime_error("MultiThreadDetector does not support yolo26_trt; use YOLO::detect()");
+  }
   auto model_path = yaml[yolo_name + "_model_path"].as<std::string>();
   device_ = yaml["device"].as<std::string>();
 

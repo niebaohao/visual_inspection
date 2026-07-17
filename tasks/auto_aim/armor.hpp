@@ -4,6 +4,7 @@
 #include <Eigen/Dense>
 #include <opencv2/opencv.hpp>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace auto_aim
@@ -118,6 +119,12 @@ struct Armor
   Armor(
     int color_id, int num_id, float confidence, const cv::Rect & box,
     std::vector<cv::Point2f> armor_keypoints, cv::Point2f offset);
+  Armor(
+    Color color, ArmorName name, ArmorType type, int class_id, float confidence,
+    const cv::Rect & box, std::vector<cv::Point2f> armor_keypoints);
+  Armor(
+    Color color, ArmorName name, ArmorType type, int class_id, float confidence,
+    const cv::Rect & box, std::vector<cv::Point2f> armor_keypoints, cv::Point2f offset);
 };
 
 }  // namespace auto_aim

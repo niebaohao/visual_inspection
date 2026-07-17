@@ -3,9 +3,42 @@
 #include <algorithm>
 #include <cmath>
 #include <opencv2/opencv.hpp>
+#include <utility>
 
 namespace auto_aim
 {
+namespace
+{
+void fill_neural_geometry(Armor & armor)
+{
+  const auto & armor_keypoints = armor.points;
+  armor.center =
+    (armor_keypoints[0] + armor_keypoints[1] + armor_keypoints[2] + armor_keypoints[3]) / 4;
+  auto left_width = cv::norm(armor_keypoints[0] - armor_keypoints[3]);
+  auto right_width = cv::norm(armor_keypoints[1] - armor_keypoints[2]);
+  auto max_width = std::max(left_width, right_width);
+  auto min_width = std::min(left_width, right_width);
+  auto top_length = cv::norm(armor_keypoints[0] - armor_keypoints[1]);
+  auto bottom_length = cv::norm(armor_keypoints[3] - armor_keypoints[2]);
+  auto max_length = std::max(top_length, bottom_length);
+  auto left_center = (armor_keypoints[0] + armor_keypoints[3]) / 2;
+  auto right_center = (armor_keypoints[1] + armor_keypoints[2]) / 2;
+  auto left2right = right_center - left_center;
+  auto roll = std::atan2(left2right.y, left2right.x);
+  auto left_rectangular_error = std::abs(
+    std::atan2(
+      (armor_keypoints[3] - armor_keypoints[0]).y, (armor_keypoints[3] - armor_keypoints[0]).x) -
+    roll - CV_PI / 2);
+  auto right_rectangular_error = std::abs(
+    std::atan2(
+      (armor_keypoints[2] - armor_keypoints[1]).y, (armor_keypoints[2] - armor_keypoints[1]).x) -
+    roll - CV_PI / 2);
+  armor.rectangular_error = std::max(left_rectangular_error, right_rectangular_error);
+  armor.ratio = max_width > 0 ? max_length / max_width : 0;
+  armor.side_ratio = min_width > 0 ? max_width / min_width : 0;
+}
+}  // namespace
+
 Lightbar::Lightbar(const cv::RotatedRect & rotated_rect, std::size_t id)
 : id(id), rotated_rect(rotated_rect)
 {
@@ -216,6 +249,41 @@ Armor::Armor(
   color = color_id == 0 ? Color::blue : color_id == 1 ? Color::red : Color::extinguish;
   name = num_id == 0 ? ArmorName::sentry : num_id > 5 ? ArmorName(num_id) : ArmorName(num_id - 1);
   type = num_id == 1 ? ArmorType::big : ArmorType::small;
+}
+
+Armor::Armor(
+  Color color, ArmorName name, ArmorType type, int class_id, float confidence, const cv::Rect & box,
+  std::vector<cv::Point2f> armor_keypoints)
+: color(color),
+  points(std::move(armor_keypoints)),
+  type(type),
+  name(name),
+  class_id(class_id),
+  box(box),
+  confidence(confidence),
+  duplicated(false)
+{
+  fill_neural_geometry(*this);
+}
+
+Armor::Armor(
+  Color color, ArmorName name, ArmorType type, int class_id, float confidence, const cv::Rect & box,
+  std::vector<cv::Point2f> armor_keypoints, cv::Point2f offset)
+: color(color),
+  points(std::move(armor_keypoints)),
+  type(type),
+  name(name),
+  class_id(class_id),
+  box(box),
+  confidence(confidence),
+  duplicated(false)
+{
+  std::transform(
+    points.begin(), points.end(), points.begin(),
+    [&offset](const cv::Point2f & point) { return point + offset; });
+  this->box.x += static_cast<int>(std::round(offset.x));
+  this->box.y += static_cast<int>(std::round(offset.y));
+  fill_neural_geometry(*this);
 }
 
 }  // namespace auto_aim

@@ -17,6 +17,8 @@ add_library(auto_aim OBJECT
     voter.cpp
     shooter.cpp
     yolo.cpp
+    yolos/yolo26_trt.cpp
+    yolos/yolo26_trt_preprocess.cu
     yolos/yolov5.cpp
     yolos/yolov5_trt.cpp
     yolos/yolov5_trt_decode.cu
@@ -29,6 +31,7 @@ add_library(auto_aim OBJECT
 )
 
 set_source_files_properties(
+    yolos/yolo26_trt_preprocess.cu
     yolos/yolov5_trt_decode.cu
     yolos/yolov5_trt_preprocess.cu
     PROPERTIES CUDA_STANDARD 17)
