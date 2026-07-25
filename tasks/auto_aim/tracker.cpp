@@ -3,6 +3,7 @@
 #include <yaml-cpp/yaml.h>
 
 #include <tuple>
+#include <vector>
 
 #include "tools/logger.hpp"
 #include "tools/math_tools.hpp"
@@ -41,12 +42,12 @@ std::list<Target> Tracker::track(
   // 过滤掉非我方装甲板
   armors.remove_if([&](const auto_aim::Armor & a) { return a.color != enemy_color_; });
 
-  // 过滤前哨站顶部装甲板
-  // armors.remove_if([this](const auto_aim::Armor & a) {
-  //   return a.name == ArmorName::outpost &&
-  //          solver_.oupost_reprojection_error(a, 27.5 * CV_PI / 180.0) <
-  //            solver_.oupost_reprojection_error(a, -15 * CV_PI / 180.0);
-  // });
+  // 过滤前哨站顶部装甲板：顶板倾角约27.5°，侧板约-15°，若顶板模型重投影误差更小则剔除
+  armors.remove_if([this](const auto_aim::Armor & a) {
+    return a.name == ArmorName::outpost &&
+           solver_.oupost_reprojection_error(a, 27.5 * CV_PI / 180.0) <
+             solver_.oupost_reprojection_error(a, -15 * CV_PI / 180.0);
+  });
 
   sort_armors(armors);
 
@@ -74,10 +75,7 @@ std::list<Target> Tracker::track(
   }
 
   // 收敛效果检测：
-  double threshold = 0.6;
-  if (target_.name == ArmorName::outpost) {
-    threshold = 0.6;
-  }
+  double threshold = 0.4;
 
   int recent_failures = std::accumulate(
     target_.ekf().recent_nis_failures.begin(), target_.ekf().recent_nis_failures.end(), 0);
@@ -260,7 +258,7 @@ bool Tracker::set_target(std::list<Armor> & armors, std::chrono::steady_clock::t
   }
 
   else if (armor.name == ArmorName::outpost) {
-    Eigen::VectorXd P0_dig{{1, 64, 1, 64, 0.04, 1, 0.4, 100, 1e-4, 0, 0}};
+    Eigen::VectorXd P0_dig{{1, 64, 1, 64, 1, 64, 1, 100, 1, 0.5, 0.5}};
     target_ = Target(armor, t, 0.2765, 3, P0_dig);
   }
 
@@ -281,28 +279,28 @@ bool Tracker::update_target(std::list<Armor> & armors, std::chrono::steady_clock
 {
   target_.predict(t);
 
-  int found_count = 0;
-  double min_x = 1e10;  // 画面最左侧
-  for (const auto & armor : armors) {
-    if (armor.name != target_.name || armor.type != target_.armor_type) continue;
-    found_count++;
-    min_x = armor.center.x < min_x ? armor.center.x : min_x;
-  }
-
-  if (found_count == 0) return false;
+  std::vector<Armor> matched_armors;
+  matched_armors.reserve(3);
 
   for (auto & armor : armors) {
-    if (
-      armor.name != target_.name || armor.type != target_.armor_type
-      //  || armor.center.x != min_x
-    )
-      continue;
-
+    if (armor.name != target_.name || armor.type != target_.armor_type) continue;
     solver_.solve(armor);
-
-    target_.update(armor);
+    matched_armors.push_back(armor);
+    if (target_.name == ArmorName::outpost && matched_armors.size() >= 3) break;
   }
 
+  if (matched_armors.empty()) return false;
+
+  if (target_.name == ArmorName::outpost) {
+    target_.update_outpost(matched_armors);
+    auto iter = target_.ekf().data.find("outpost_assignment_valid");
+    if (iter != target_.ekf().data.end() && iter->second < 0.5) return false;
+    return true;
+  }
+
+  for (const auto & armor : matched_armors) {
+    target_.update(armor);
+  }
   return true;
 }
 

@@ -15,7 +15,7 @@
 
 namespace auto_buff
 {
-const std::vector<std::string> class_names = {"buff", "r"};
+const std::vector<std::string> class_names = {"red", "blue"};
 
 class Logger : public nvinfer1::ILogger
 {
@@ -43,9 +43,22 @@ public:
   // 寻找置信度最高的框
   std::vector<Object> get_onecandidatebox(cv::Mat & image);
 
+  // 设置敌方颜色，能量机关自动取反（打我方的）
+  void set_enemy_color(const std::string & color);
+
 private:
   void load_engine(const std::string & engine_path);
   void build_engine(const std::string & onnx_path, const std::string & engine_path);
+
+  // 预处理（与模型训练时一致）：等比缩放左上角对齐、黑边填充、BGR2RGB、/255
+  // 返回 factor = 1/scale，用于把模型坐标还原到原图
+  float preprocess(const cv::Mat & image, std::vector<float> & input_data) const;
+  void convert(const cv::Mat & input, cv::Mat & output, bool normalize, bool exchangeRB) const;
+
+  // YOLO11-pose 9个原始关键点重映射为 solver 需要的6点布局
+  // Raw [0]=R_center, [1,8]=bottom, [2,3]=right, [4,5]=top, [6,7]=left
+  // Remapped: [0]=top, [1]=left, [2]=bottom, [3]=right, [4]=blade_center, [5]=R_center
+  std::vector<cv::Point2f> remap_keypoints(const std::vector<cv::Point2f> & raw) const;
 
   // TensorRT related
   Logger logger_;
@@ -66,11 +79,20 @@ private:
 
   float * host_output_buffer_ = nullptr;
 
-  const int NUM_POINTS = 6;
+  double ConfidenceThreshold = 0.5;
+  double IouThreshold = 0.2;
+  int enemy_class_idx_ = 0;  // 0=red, 1=blue
+
+  static const int NUM_POINTS = 9;     // 模型原始关键点数（1 R中心 + 8 靶面边缘点）
+  static const int REMAPPED_KPTS = 6;  // 重映射后的6点布局
+  static const int NUM_CLASSES = 2;
+  static const int KPT_DIM = 3;    // x, y, visibility per keypoint
+  static const int KPT_START = 6;  // 关键点起始行（4 bbox + 2 class 之后）
+  static const int ANCHORS = 8400;
 
   // 将image保存为"../result/$${programName}.jpg"
   void save(const std::string & programName, const cv::Mat & image);
-  
+
   size_t get_dtype_size(nvinfer1::DataType type) const;
 };
 }  // namespace auto_buff

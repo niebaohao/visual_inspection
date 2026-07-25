@@ -10,7 +10,8 @@ add_library(auto_buff OBJECT
     buff_solver.cpp
     buff_aimer.cpp
     buff_target.cpp
+    buff_big_group.cpp
     yolo11_buff.cpp
 )
 
-target_link_libraries(auto_buff auto_aim openvino::runtime ${CERES_LIBRARIES})
+target_link_libraries(auto_buff auto_aim openvino::runtime ${CERES_LIBRARIES} ${NVINFER_LIB} ${NVONNXPARSER_LIB} ${CUDA_LIBRARIES})

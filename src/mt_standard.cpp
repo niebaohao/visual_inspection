@@ -11,6 +11,7 @@
 #include "tasks/auto_aim/solver.hpp"
 #include "tasks/auto_aim/tracker.hpp"
 #include "tasks/auto_buff/buff_aimer.hpp"
+#include "tasks/auto_buff/buff_big_group.hpp"
 #include "tasks/auto_buff/buff_detector.hpp"
 #include "tasks/auto_buff/buff_solver.hpp"
 #include "tasks/auto_buff/buff_target.hpp"
@@ -52,8 +53,10 @@ int main(int argc, char * argv[])
 
   auto_buff::Buff_Detector buff_detector(config_path);
   auto_buff::Solver buff_solver(config_path);
-  auto_buff::SmallTarget buff_small_target;
-  auto_buff::BigTarget buff_big_target;
+  auto buff_target_params = auto_buff::load_target_params(config_path);
+  auto_buff::SmallTarget buff_small_target(buff_target_params);
+  auto_buff::BigTargetGroup buff_big_group(buff_target_params);
+  auto_buff::BigTargetSelector buff_big_selector(config_path);
   auto_buff::Aimer buff_aimer(config_path);
 
   auto_aim::multithread::CommandGener commandgener(shooter, aimer, cboard, plotter);
@@ -79,6 +82,9 @@ int main(int argc, char * argv[])
 
     if (last_mode != mode) {
       tools::logger()->info("Switch to {}", io::MODES[mode]);
+      if (last_mode == io::Mode::big_buff && mode != io::Mode::big_buff) {
+        buff_big_selector.reset_cycle();
+      }
       last_mode = mode.load();
     }
 
@@ -112,19 +118,33 @@ int main(int argc, char * argv[])
 
       buff_solver.set_R_gimbal2world(q);
 
-      auto power_runes = buff_detector.detect(img);
-
-      buff_solver.solve(power_runes);
-
-      io::Command buff_command;
+      io::Command buff_command = {false, false, 0, 0};
       if (mode.load() == io::Mode::small_buff) {
-        buff_small_target.get_target(power_runes, t);
+        auto observations = buff_detector.detect(img, auto_buff::SMALL);
+        buff_solver.solve(observations);
+        std::optional<auto_buff::PowerRune> power_rune =
+          observations.empty() ? std::nullopt
+                               : std::optional<auto_buff::PowerRune>(observations.front());
+
+        buff_small_target.get_target(power_rune, t);
         auto target_copy = buff_small_target;
         buff_command = buff_aimer.aim(target_copy, t, cboard.bullet_speed, true);
-      } else if (mode.load() == io::Mode::big_buff) {
-        buff_big_target.get_target(power_runes, t);
-        auto target_copy = buff_big_target;
-        buff_command = buff_aimer.aim(target_copy, t, cboard.bullet_speed, true);
+      } else {
+        auto observations = buff_detector.detect(img, auto_buff::BIG);
+        buff_solver.solve(observations);
+        buff_big_group.update(observations, t);
+
+        Eigen::Vector3d ypr = tools::eulers(buff_solver.R_gimbal2world(), 2, 1, 0);
+        auto selected_target = buff_big_selector.select_target(
+          buff_big_group, buff_aimer, t, cboard.bullet_speed, ypr[0], ypr[1],
+          std::chrono::steady_clock::now());
+        if (selected_target.has_value()) {
+          auto target_copy = selected_target.value();
+          buff_command = buff_aimer.aim(target_copy, t, cboard.bullet_speed, true);
+          if (buff_command.shoot) {
+            buff_big_selector.on_fire(std::chrono::steady_clock::now());
+          }
+        }
       }
       cboard.send(buff_command);
 

@@ -3,6 +3,7 @@
 #include <yaml-cpp/yaml.h>
 
 #include <cmath>
+#include <limits>
 #include <vector>
 
 #include "tools/logger.hpp"
@@ -17,6 +18,8 @@ Aimer::Aimer(const std::string & config_path)
   auto yaml = YAML::LoadFile(config_path);
   yaw_offset_ = yaml["yaw_offset"].as<double>() / 57.3;        // degree to rad
   pitch_offset_ = yaml["pitch_offset"].as<double>() / 57.3;    // degree to rad
+  outpost_pitch_offset_ =
+    yaml["outpost_pitch_offset"] ? yaml["outpost_pitch_offset"].as<double>() / 57.3 : 0.0;
   comming_angle_ = yaml["comming_angle"].as<double>() / 57.3;  // degree to rad
   leaving_angle_ = yaml["leaving_angle"].as<double>() / 57.3;  // degree to rad
   high_speed_delay_time_ = yaml["high_speed_delay_time"].as<double>();
@@ -119,6 +122,7 @@ io::Command Aimer::aim(
   Eigen::Vector3d final_xyz = debug_aim_point.xyza.head(3);
   double yaw = std::atan2(final_xyz.y(), final_xyz.x()) + yaw_offset_;
   double pitch = -(current_traj.pitch + pitch_offset_);  //世界坐标系下pitch向上为负
+  if (target.name == ArmorName::outpost) pitch -= outpost_pitch_offset_;
   return {true, false, yaw, pitch};
 }
 
@@ -146,8 +150,44 @@ AimPoint Aimer::choose_aim_point(const Target & target)
   Eigen::VectorXd ekf_x = target.ekf_x();
   std::vector<Eigen::Vector4d> armor_xyza_list = target.armor_xyza_list();
   auto armor_num = armor_xyza_list.size();
+
+  if (armor_xyza_list.empty()) return {false, Eigen::Vector4d::Zero()};
+
+  // 前哨站: 直接选水平距离最近的装甲板（对齐 Planner 逻辑）
+  if (target.name == ArmorName::outpost) {
+    double min_dist = std::numeric_limits<double>::max();
+    Eigen::Vector4d best_xyza = armor_xyza_list[0];
+    for (const auto & xyza : armor_xyza_list) {
+      double dist = xyza.head<2>().norm();
+      if (dist < min_dist) {
+        min_dist = dist;
+        best_xyza = xyza;
+      }
+    }
+    return {true, best_xyza};
+  }
+
   // 如果装甲板未发生过跳变，则只有当前装甲板的位置已知
-  if (!target.jumped) return {true, armor_xyza_list[0]};
+  if (!target.jumped) {
+    if (target.name == ArmorName::outpost && target.has_primary_armor_xyza()) {
+      return {true, target.primary_armor_xyza()};
+    }
+    // 旋转目标（|w|>=1.0 rad/s）：选离中心 yaw 最近的板，避免打到正在转出视野的板
+    if (std::abs(ekf_x[7]) >= 1.0) {
+      const auto center_yaw = std::atan2(ekf_x[2], ekf_x[0]);
+      int best_i = 0;
+      double best_delta = std::numeric_limits<double>::max();
+      for (int i = 0; i < armor_num; i++) {
+        const auto delta = std::abs(tools::limit_rad(armor_xyza_list[i][3] - center_yaw));
+        if (delta < best_delta) {
+          best_delta = delta;
+          best_i = i;
+        }
+      }
+      return {true, armor_xyza_list[best_i]};
+    }
+    return {true, armor_xyza_list[0]};
+  }
 
   // 整车旋转中心的球坐标yaw
   auto center_yaw = std::atan2(ekf_x[2], ekf_x[0]);

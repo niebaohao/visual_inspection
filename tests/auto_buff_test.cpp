@@ -46,8 +46,9 @@ int main(int argc, char * argv[])
 
   auto_buff::Buff_Detector detector(config_path);
   auto_buff::Solver solver(config_path);
-  // auto_buff::SmallTarget target;
-  auto_buff::BigTarget target;
+  auto buff_target_params = auto_buff::load_target_params(config_path);
+  // auto_buff::SmallTarget target(buff_target_params);
+  auto_buff::BigTarget target(buff_target_params);
   auto_buff::Aimer aimer(config_path);
 
   cv::Mat img, drawing;
@@ -76,9 +77,11 @@ int main(int argc, char * argv[])
 
     solver.set_R_gimbal2world({w, x, y, z});
 
-    auto power_runes = detector.detect(img);
-
-    solver.solve(power_runes);
+    auto observations = detector.detect(img, auto_buff::BIG);
+    solver.solve(observations);
+    std::optional<auto_buff::PowerRune> power_runes =
+      observations.empty() ? std::nullopt
+                           : std::optional<auto_buff::PowerRune>(observations.front());
 
     target.get_target(power_runes, timestamp);
 

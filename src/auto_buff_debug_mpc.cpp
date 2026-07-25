@@ -1,4 +1,4 @@
-﻿#include <fmt/format.h>
+#include <fmt/format.h>
 
 #include <string>
 
@@ -44,8 +44,9 @@ int main(int argc, char * argv[])
   // 初始化识别器、解算器、追踪器、瞄准器
   auto_buff::Buff_Detector detector(config_path);
   auto_buff::Solver solver(config_path);
-  auto_buff::SmallTarget target;
-  // auto_buff::BigTarget target;
+  auto buff_target_params = auto_buff::load_target_params(config_path);
+  auto_buff::SmallTarget target(buff_target_params);
+  // auto_buff::BigTarget target(buff_target_params);
   auto_buff::Aimer aimer(config_path);
 
   cv::Mat img;
@@ -56,6 +57,10 @@ int main(int argc, char * argv[])
     camera.read(img, t);
     q = gimbal.q(t);
     auto gs = gimbal.state();
+    if (gs.enemy_color == 0)
+      detector.set_enemy_color("blue");
+    else if (gs.enemy_color == 1)
+      detector.set_enemy_color("red");
     // recorder.record(img, q, t);
 
     // -------------- 打符核心逻辑 --------------

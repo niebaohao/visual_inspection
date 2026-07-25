@@ -68,7 +68,7 @@ cmake --build build -j"$(nproc)"
 - `tasks/auto_aim/aimer.*`: 选瞄点并输出 `io::Command`。
 - `tasks/auto_aim/shooter.*`: 开火判定。
 - `tasks/auto_aim/planner/*`: MPC 规划器。
-- `tasks/auto_buff/*`: 打符检测、解算、预测、瞄准。
+- `tasks/auto_buff/*`: 打符检测（YOLO11-pose 9 关键点）、解算（IPPE+精化 PnP）、预测（小符 7 维/大符 10 维正弦 EKF）、多扇叶管理与选板（`buff_big_group.*`）、瞄准。
 - `tasks/omniperception/*`: 哨兵全向感知和优先级决策。
 
 ## IO 层怎么理解
@@ -115,7 +115,7 @@ cmake --build build -j"$(nproc)"
 - CAN/CBoard：`quaternion_canid`、`bullet_speed_canid`、`send_canid`、`can_interface`
 - 串口 Gimbal：`com_port`
 - MPC：`fire_thresh`、`max_*_acc`、`Q_*`、`R_*`
-- Buff：`model`、`fire_gap_time`、`predict_time`
+- Buff：`model`、`ConfidenceThreshold`、`IouThreshold`、`fire_gap_time`、`predict_time`、`pnp_mode`、`buff_*`（几何参数）、`binary_threshold` 等 R 中心精化参数
 
 ## 常用运行命令
 离线与联调时，优先用这些入口：

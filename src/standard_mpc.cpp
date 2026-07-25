@@ -11,6 +11,7 @@
 #include "tasks/auto_aim/solver.hpp"
 #include "tasks/auto_aim/tracker.hpp"
 #include "tasks/auto_buff/buff_aimer.hpp"
+#include "tasks/auto_buff/buff_big_group.hpp"
 #include "tasks/auto_buff/buff_detector.hpp"
 #include "tasks/auto_buff/buff_solver.hpp"
 #include "tasks/auto_buff/buff_target.hpp"
@@ -54,8 +55,10 @@ int main(int argc, char * argv[])
 
   auto_buff::Buff_Detector buff_detector(config_path);
   auto_buff::Solver buff_solver(config_path);
-  auto_buff::SmallTarget buff_small_target;
-  auto_buff::BigTarget buff_big_target;
+  auto buff_target_params = auto_buff::load_target_params(config_path);
+  auto_buff::SmallTarget buff_small_target(buff_target_params);
+  auto_buff::BigTargetGroup buff_big_group(buff_target_params);
+  auto_buff::BigTargetSelector buff_big_selector(config_path);
   auto_buff::Aimer buff_aimer(config_path);
 
   cv::Mat img;
@@ -109,6 +112,9 @@ int main(int argc, char * argv[])
 
     if (last_mode != mode) {
       tools::logger()->info("Switch to {}", gimbal.str(mode));
+      if (last_mode == io::GimbalMode::BIG_BUFF && mode != io::GimbalMode::BIG_BUFF) {
+        buff_big_selector.reset_cycle();
+      }
       last_mode = mode.load();
     }
 
@@ -124,10 +130,13 @@ int main(int argc, char * argv[])
     }
     auto q = gimbal.q(t);
     auto gs = gimbal.state();
-    if (gs.enemy_color == 0)
+    if (gs.enemy_color == 0) {
       tracker.set_enemy_color(auto_aim::Color::blue);
-    else if (gs.enemy_color == 1)
+      buff_detector.set_enemy_color("blue");
+    } else if (gs.enemy_color == 1) {
       tracker.set_enemy_color(auto_aim::Color::red);
+      buff_detector.set_enemy_color("red");
+    }
 
     // recorder.record(img, q, t);
     solver.set_R_gimbal2world(q);
@@ -152,19 +161,32 @@ int main(int argc, char * argv[])
     else if (mode.load() == io::GimbalMode::SMALL_BUFF || mode.load() == io::GimbalMode::BIG_BUFF) {
       buff_solver.set_R_gimbal2world(q);
 
-      auto power_runes = buff_detector.detect(img);
-
-      buff_solver.solve(power_runes);
-
-      auto_aim::Plan buff_plan;
+      auto_aim::Plan buff_plan = {false, false, 0, 0, 0, 0, 0, 0, 0, 0};
       if (mode.load() == io::GimbalMode::SMALL_BUFF) {
-        buff_small_target.get_target(power_runes, t);
+        auto observations = buff_detector.detect(img, auto_buff::SMALL);
+        buff_solver.solve(observations);
+        std::optional<auto_buff::PowerRune> power_rune =
+          observations.empty() ? std::nullopt
+                               : std::optional<auto_buff::PowerRune>(observations.front());
+
+        buff_small_target.get_target(power_rune, t);
         auto target_copy = buff_small_target;
         buff_plan = buff_aimer.mpc_aim(target_copy, t, gs, true);
-      } else if (mode.load() == io::GimbalMode::BIG_BUFF) {
-        buff_big_target.get_target(power_runes, t);
-        auto target_copy = buff_big_target;
-        buff_plan = buff_aimer.mpc_aim(target_copy, t, gs, true);
+      } else {
+        auto observations = buff_detector.detect(img, auto_buff::BIG);
+        buff_solver.solve(observations);
+        buff_big_group.update(observations, t);
+
+        auto selected_target = buff_big_selector.select_target(
+          buff_big_group, buff_aimer, t, gs.bullet_speed, gs.yaw, gs.pitch,
+          std::chrono::steady_clock::now());
+        if (selected_target.has_value()) {
+          auto target_copy = selected_target.value();
+          buff_plan = buff_aimer.mpc_aim(target_copy, t, gs, true);
+          if (buff_plan.fire) {
+            buff_big_selector.on_fire(std::chrono::steady_clock::now());
+          }
+        }
       }
       gimbal.send(
         buff_plan.control, buff_plan.fire, 0, buff_plan.yaw, buff_plan.yaw_vel, buff_plan.yaw_acc,
