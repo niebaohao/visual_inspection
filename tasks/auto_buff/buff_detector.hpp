@@ -3,6 +3,7 @@
 
 #include <yaml-cpp/yaml.h>
 
+#include <array>
 #include <deque>
 #include <optional>
 #include <vector>
@@ -18,6 +19,16 @@ public:
   Buff_Detector(const std::string & config);
 
   void set_enemy_color(const std::string & color) { MODE_.set_enemy_color(color); }
+
+  void set_confidence_threshold(double threshold)
+  {
+    MODE_.set_confidence_threshold(threshold);
+  }
+
+  std::array<float, 2> class_max_confidences() const
+  {
+    return MODE_.class_max_confidences();
+  }
 
   std::optional<PowerRune> detect_24(cv::Mat & bgr_img);
 

@@ -5,6 +5,7 @@
 #include <cuda_runtime_api.h>
 #include <yaml-cpp/yaml.h>
 
+#include <array>
 #include <filesystem>
 #include <memory>
 #include <opencv2/opencv.hpp>
@@ -45,6 +46,11 @@ public:
 
   // 设置敌方颜色，能量机关自动取反（打我方的）
   void set_enemy_color(const std::string & color);
+
+  void set_confidence_threshold(double threshold) { ConfidenceThreshold = threshold; }
+
+  // 返回最近一次推理中 red/blue 两个类别各自的最高原始置信度
+  std::array<float, 2> class_max_confidences() const;
 
 private:
   void load_engine(const std::string & engine_path);

@@ -99,6 +99,19 @@ void YOLO11_BUFF::set_enemy_color(const std::string & color)
     enemy_class_idx_ = 1;  // blue
 }
 
+std::array<float, 2> YOLO11_BUFF::class_max_confidences() const
+{
+  std::array<float, 2> confidences{0.0f, 0.0f};
+  for (int class_idx = 0; class_idx < NUM_CLASSES; ++class_idx) {
+    const int class_row = 4 + class_idx;
+    for (int i = 0; i < ANCHORS; ++i) {
+      confidences[class_idx] =
+        std::max(confidences[class_idx], host_output_buffer_[class_row * ANCHORS + i]);
+    }
+  }
+  return confidences;
+}
+
 std::vector<cv::Point2f> YOLO11_BUFF::remap_keypoints(const std::vector<cv::Point2f> & raw) const
 {
   // Raw 9-pt: [0]=R_center, [1,8]=bottom, [2,3]=right, [4,5]=top, [6,7]=left

@@ -1,6 +1,8 @@
 #include <fmt/core.h>
 
+#include <array>
 #include <chrono>
+#include <filesystem>
 #include <fstream>
 #include <nlohmann/json.hpp>
 #include <opencv2/opencv.hpp>
@@ -21,6 +23,10 @@ const std::string keys =
   "{config-path c  | configs/sentry.yaml    | yaml配置文件的路径}"
   "{start-index s  | 0                      | 视频起始帧下标    }"
   "{end-index e    | 0                      | 视频结束帧下标    }"
+  "{headless       | false                  | 无窗口运行并输出检测统计}"
+  "{detection-only | false                  | 仅测试识别，不要求陀螺仪txt}"
+  "{enemy-color    |                        | 覆盖配置中的敌方颜色 red/blue}"
+  "{confidence-threshold | -1               | 覆盖模型置信度阈值}"
   "{@input-path    |                        | avi和txt文件的路径}";
 
 int main(int argc, char * argv[])
@@ -35,16 +41,36 @@ int main(int argc, char * argv[])
   auto config_path = cli.get<std::string>("config-path");
   auto start_index = cli.get<int>("start-index");
   auto end_index = cli.get<int>("end-index");
+  auto headless = cli.get<bool>("headless");
+  auto detection_only = cli.get<bool>("detection-only");
+  auto enemy_color = cli.get<std::string>("enemy-color");
+  auto confidence_threshold = cli.get<double>("confidence-threshold");
 
   tools::Plotter plotter;
   tools::Exiter exiter;
 
-  auto video_path = fmt::format("{}.avi", input_path);
-  auto text_path = fmt::format("{}.txt", input_path);
+  const std::filesystem::path input(input_path);
+  auto video_path = input.has_extension() ? input.string() : fmt::format("{}.avi", input_path);
+  auto text_input = input;
+  auto text_path =
+    input.has_extension() ? text_input.replace_extension(".txt").string()
+                          : fmt::format("{}.txt", input_path);
   cv::VideoCapture video(video_path);
   std::ifstream text(text_path);
+  if (!video.isOpened()) {
+    fmt::print(stderr, "Failed to open video: {}\n", video_path);
+    return 1;
+  }
+  if (!detection_only && !text.is_open()) {
+    fmt::print(stderr, "Failed to open gyro data: {}\n", text_path);
+    return 1;
+  }
 
   auto_buff::Buff_Detector detector(config_path);
+  if (!enemy_color.empty()) detector.set_enemy_color(enemy_color);
+  if (confidence_threshold >= 0.0) {
+    detector.set_confidence_threshold(confidence_threshold);
+  }
   auto_buff::Solver solver(config_path);
   auto buff_target_params = auto_buff::load_target_params(config_path);
   // auto_buff::SmallTarget target(buff_target_params);
@@ -56,10 +82,14 @@ int main(int argc, char * argv[])
 
   io::Command last_command;
   double last_t = -1;
+  int processed_frames = 0;
+  int observation_frames = 0;
+  std::array<float, 2> peak_confidences{0.0f, 0.0f};
+  std::array<int, 2> peak_frames{-1, -1};
 
   video.set(cv::CAP_PROP_POS_FRAMES, start_index);
-  for (int i = 0; i < start_index; i++) {
-    double t, w, x, y, z;
+  for (int i = 0; !detection_only && i < start_index; i++) {
+    double t = 0.0, w = 1.0, x = 0.0, y = 0.0, z = 0.0;
     text >> t >> w >> x >> y >> z;
   }
 
@@ -69,15 +99,36 @@ int main(int argc, char * argv[])
     video.read(img);
     if (img.empty()) break;
 
-    double t, w, x, y, z;
-    text >> t >> w >> x >> y >> z;
+    double t = 0.0, w = 1.0, x = 0.0, y = 0.0, z = 0.0;
+    if (!detection_only) text >> t >> w >> x >> y >> z;
     auto timestamp = t0 + std::chrono::microseconds(int(t * 1e6));
 
     /// 自瞄核心逻辑
 
-    solver.set_R_gimbal2world({w, x, y, z});
+    if (!detection_only) solver.set_R_gimbal2world({w, x, y, z});
 
     auto observations = detector.detect(img, auto_buff::BIG);
+    const auto class_confidences = detector.class_max_confidences();
+    for (int class_idx = 0; class_idx < 2; ++class_idx) {
+      if (class_confidences[class_idx] > peak_confidences[class_idx]) {
+        peak_confidences[class_idx] = class_confidences[class_idx];
+        peak_frames[class_idx] = frame_count;
+      }
+    }
+    processed_frames++;
+    if (!observations.empty()) observation_frames++;
+    if (headless && frame_count % 30 == 0) {
+      fmt::print(
+        "frame={} red_max={:.4f} blue_max={:.4f} observations={}\n", frame_count,
+        class_confidences[0], class_confidences[1], observations.size());
+    }
+    if (detection_only) {
+      if (!headless) {
+        cv::imshow("result", img);
+        if (cv::waitKey(1) == 'q') break;
+      }
+      continue;
+    }
     solver.solve(observations);
     std::optional<auto_buff::PowerRune> power_runes =
       observations.empty() ? std::nullopt
@@ -166,17 +217,24 @@ int main(int argc, char * argv[])
 
     plotter.plot(data);
 
-    cv::imshow("result", img);
+    if (!headless) {
+      cv::imshow("result", img);
 
-    int key = cv::waitKey(1);
-    if (key == 'q') break;
-    while (key == ' ') {
-      int y = cv::waitKey(30);
-      if (y == 'q') break;
+      int key = cv::waitKey(1);
+      if (key == 'q') break;
+      while (key == ' ') {
+        int y = cv::waitKey(30);
+        if (y == 'q') break;
+      }
     }
   }
-  cv::destroyAllWindows();
+  if (!headless) cv::destroyAllWindows();
   text.close();  // 关闭文件
+
+  fmt::print(
+    "summary frames={} observation_frames={} red_peak={:.4f}@{} blue_peak={:.4f}@{}\n",
+    processed_frames, observation_frames, peak_confidences[0], peak_frames[0],
+    peak_confidences[1], peak_frames[1]);
 
   return 0;
 }
