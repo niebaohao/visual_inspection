@@ -38,6 +38,10 @@ max_rectangular_error: 25 # degree
 min_detect_count: 5
 max_temp_lost_count: 15
 outpost_max_temp_lost_count: 75
+nis_soft_gate:
+  enabled: false
+  threshold_4d: 13.277 # 4维观测99%卡方阈值；多装甲板按维数同比缩放
+  max_r_scale: 25.0    # 异常观测最大协方差放大倍数
 
 #####-----aimer参数-----#####
 yaw_offset: 0 # degree -2.5
@@ -113,7 +117,7 @@ r_center_contour_div: 3.0      # 轮廓距离加权除数 (越大距离权重越
 r_center_refine_max_shift: 5.0 # 传统R相对模型R的最大修正量 px
 dedup_distance: 18.0           # 候选框去重中心距离 px
 lose_max: 20                   # 连续无检测帧数上限
-small_assoc_max_jump_px: 140.0 # 小符目标中心跨帧最大跳变 px
+small_assoc_max_jump_px: 9999.0 # 暂时禁用小符目标中心跨帧跳变限制
 
 #####-----buff_pnp参数-----#####
 pnp_mode: "4i"                 # 4=仅IPPE, 4i=IPPE+4点精化, 5=额外加入R中心精化
@@ -126,5 +130,5 @@ buff_target_right: 0.115
 buff_r_center_z: 0.0           # 模型R中心在buff系z坐标
 
 #####-----buff_aimer参数-----#####
-fire_gap_time: 0.700   # s
+fire_gap_time: 0.150   # s
 predict_time: 0.120     # s

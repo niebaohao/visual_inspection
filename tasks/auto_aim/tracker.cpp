@@ -10,7 +10,8 @@
 
 namespace auto_aim
 {
-Tracker::Tracker(const std::string & config_path, Solver & solver)
+Tracker::Tracker(
+  const std::string & config_path, Solver & solver, bool use_configured_nis_soft_gate)
 : solver_{solver},
   detect_count_(0),
   temp_lost_count_(0),
@@ -25,6 +26,19 @@ Tracker::Tracker(const std::string & config_path, Solver & solver)
   max_temp_lost_count_ = yaml["max_temp_lost_count"].as<int>();
   outpost_max_temp_lost_count_ = yaml["outpost_max_temp_lost_count"].as<int>();
   normal_temp_lost_count_ = max_temp_lost_count_;
+
+  const auto gate = yaml["nis_soft_gate"];
+  if (use_configured_nis_soft_gate && gate) {
+    if (gate["enabled"]) {
+      nis_soft_gate_config_.enabled = gate["enabled"].as<bool>();
+    }
+    if (gate["threshold_4d"]) {
+      nis_soft_gate_config_.threshold_4d = gate["threshold_4d"].as<double>();
+    }
+    if (gate["max_r_scale"]) {
+      nis_soft_gate_config_.max_r_scale = gate["max_r_scale"].as<double>();
+    }
+  }
 }
 
 std::string Tracker::state() const { return state_; }
@@ -272,6 +286,7 @@ bool Tracker::set_target(std::list<Armor> & armors, std::chrono::steady_clock::t
     target_ = Target(armor, t, 0.2, 4, P0_dig);
   }
 
+  target_.set_nis_soft_gate_config(nis_soft_gate_config_);
   return true;
 }
 

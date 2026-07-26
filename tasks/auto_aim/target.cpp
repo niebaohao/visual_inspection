@@ -655,6 +655,11 @@ Eigen::VectorXd Target::ekf_x() const { return ekf_.x; }
 
 const tools::ExtendedKalmanFilter & Target::ekf() const { return ekf_; }
 
+void Target::set_nis_soft_gate_config(const tools::NisSoftGateConfig & config)
+{
+  ekf_.set_nis_soft_gate_config(config);
+}
+
 bool Target::is_switch() const { return is_switch_; }
 
 std::vector<Eigen::Vector4d> Target::armor_xyza_list() const

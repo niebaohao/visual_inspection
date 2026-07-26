@@ -48,7 +48,7 @@ int main(int argc, char * argv[])
 
   auto_aim::YOLO yolo(config_path, true);
   auto_aim::Solver solver(config_path);
-  auto_aim::Tracker tracker(config_path, solver);
+  auto_aim::Tracker tracker(config_path, solver, true);
   auto_aim::Planner planner(config_path);
 
   tools::ThreadSafeQueue<std::optional<auto_aim::Target>, true> target_queue(1);

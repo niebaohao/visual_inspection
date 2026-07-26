@@ -8,6 +8,13 @@
 
 namespace tools
 {
+struct NisSoftGateConfig
+{
+  bool enabled = false;
+  double threshold_4d = 13.277;
+  double max_r_scale = 25.0;
+};
+
 class ExtendedKalmanFilter
 {
 public:
@@ -38,14 +45,23 @@ public:
     std::function<Eigen::VectorXd(const Eigen::VectorXd &, const Eigen::VectorXd &)> z_subtract =
       [](const Eigen::VectorXd & a, const Eigen::VectorXd & b) { return a - b; });
 
+  void set_nis_soft_gate_config(const NisSoftGateConfig & config);
+
   std::map<std::string, double> data;  //卡方检验数据
   std::deque<int> recent_nis_failures{0};
   size_t window_size = 100;
-  double last_nis;
+  double last_nis = 0.0;
 
 private:
+  Eigen::VectorXd update_with_nis_soft_gate(
+    const Eigen::VectorXd & z, const Eigen::MatrixXd & H, const Eigen::MatrixXd & R,
+    const std::function<Eigen::VectorXd(const Eigen::VectorXd &)> & h,
+    const std::function<Eigen::VectorXd(const Eigen::VectorXd &, const Eigen::VectorXd &)> &
+      z_subtract);
+
   Eigen::MatrixXd I;
   std::function<Eigen::VectorXd(const Eigen::VectorXd &, const Eigen::VectorXd &)> x_add;
+  NisSoftGateConfig nis_soft_gate_config_;
 
   int nees_count_ = 0;
   int nis_count_ = 0;

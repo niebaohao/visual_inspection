@@ -80,6 +80,8 @@ public:
   /** @return 当前维护的 EKF 实例的常量引用 */
   const tools::ExtendedKalmanFilter & ekf() const;
 
+  void set_nis_soft_gate_config(const tools::NisSoftGateConfig & config);
+
   /**
    * @brief 获取目标的多个装甲板在世界坐标系下空间位置的三维预期估计信息
    * @return 每个装甲板的 (X, Y, Z, yaw) 包含在 Vector4d 组成的数组中

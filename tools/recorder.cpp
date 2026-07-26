@@ -66,7 +66,9 @@ void Recorder::record(
   if (since_last < 1.0 / fps_) return;
 
   last_time_ = timestamp;
-  queue_.push({img, q, timestamp});
+  // The saving thread outlives this call while debug drawing continues to mutate img.
+  // Keep an owned snapshot so recorded frames remain raw and deterministic.
+  queue_.push({img.clone(), q, timestamp});
 }
 
 void Recorder::init(const cv::Mat & img)

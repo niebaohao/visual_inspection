@@ -17,7 +17,8 @@ namespace auto_aim
 class Tracker
 {
 public:
-  Tracker(const std::string & config_path, Solver & solver);
+  Tracker(
+    const std::string & config_path, Solver & solver, bool use_configured_nis_soft_gate = false);
 
   std::string state() const;
 
@@ -44,6 +45,7 @@ private:
   Target target_;
   std::chrono::steady_clock::time_point last_timestamp_;
   int omni_target_rank_;
+  tools::NisSoftGateConfig nis_soft_gate_config_;
 
   void state_machine(bool found);
 
