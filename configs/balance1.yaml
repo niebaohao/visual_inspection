@@ -50,7 +50,7 @@ comming_angle: 60 # degree
 leaving_angle: 20 # degree
 decision_speed: 4 # rad/s
 high_speed_delay_time: 0.03 # s
-low_speed_delay_time: 0.01 # s planner use this value
+low_speed_delay_time: 0.02 # s planner use this value
 
 #####-----shooter参数-----#####
 first_tolerance: 3 # 近距离射击容差，degree
@@ -76,7 +76,7 @@ R_gimbal2imubody: [1, 0, 0, 0, 1, 0, 0, 0, 1]
 
 
 R_camera2gimbal: [-0.0130896, -0.0305359, 0.9994479, -0.9999143, 0.0003997, -0.0130835, 0.0, -0.9995335, -0.0305385]
-t_camera2gimbal: [-0.05, 0.0, 0.10]
+t_camera2gimbal: [-0.05, 0.0, 0.17]
 
 
 
@@ -96,7 +96,7 @@ pitch_kd: 0
 #####-----planner-----#####
 fire_thresh: 0.0035
 
-max_yaw_acc: 50
+max_yaw_acc: 100
 Q_yaw: [9e6, 0]
 R_yaw: [1]
 
