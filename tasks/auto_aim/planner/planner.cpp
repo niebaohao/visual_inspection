@@ -26,6 +26,9 @@ Planner::Planner(const std::string & config_path)
 
 Plan Planner::plan(Target target, double bullet_speed)
 {
+  const double fire_thresh =
+    std::abs(target.ekf_x()[7]) > decision_speed_ ? fire_thresh_ * 2.5 : fire_thresh_;
+
   //  Check bullet speed
   if (bullet_speed < 10 || bullet_speed > 30) {
     bullet_speed = 22;
@@ -89,7 +92,7 @@ Plan Planner::plan(Target target, double bullet_speed)
     std::hypot(
       traj(0, HALF_HORIZON + shoot_offset_) - yaw_solver_->work->x(0, HALF_HORIZON + shoot_offset_),
       traj(2, HALF_HORIZON + shoot_offset_) -
-        pitch_solver_->work->x(0, HALF_HORIZON + shoot_offset_)) < fire_thresh_;
+        pitch_solver_->work->x(0, HALF_HORIZON + shoot_offset_)) < fire_thresh;
   return plan;
 }
 

@@ -48,7 +48,7 @@ yaw_offset: 0 # degree -2.5
 pitch_offset: 0 # degree 2
 comming_angle: 60 # degree
 leaving_angle: 20 # degree
-decision_speed: 4 # rad/s
+decision_speed: 8 # rad/s
 high_speed_delay_time: 0.03 # s
 low_speed_delay_time: 0.02 # s planner use this value
 
@@ -76,7 +76,7 @@ R_gimbal2imubody: [1, 0, 0, 0, 1, 0, 0, 0, 1]
 
 
 R_camera2gimbal: [-0.0130896, -0.0305359, 0.9994479, -0.9999143, 0.0003997, -0.0130835, 0.0, -0.9995335, -0.0305385]
-t_camera2gimbal: [-0.05, 0.0, 0.17]
+t_camera2gimbal: [-0.05, 0.0, 0.10]
 
 
 
@@ -94,7 +94,7 @@ pitch_kp: 0
 pitch_kd: 0
 
 #####-----planner-----#####
-fire_thresh: 0.0035
+fire_thresh: 0.00175
 
 max_yaw_acc: 100
 Q_yaw: [9e6, 0]
