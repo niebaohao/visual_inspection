@@ -8,9 +8,15 @@ assets/img_with_q/
 records/
 records_auto_buff_big/
 records_new/
+out/
 imgs/
 MvSdkLog/
 testvideos/
 records_24/
 records_25/
 watchdog.sh
+
+# Generated Python caches and waveform previews
+__pycache__/
+*.py[cod]
+tools/serial_waveform_demo.png

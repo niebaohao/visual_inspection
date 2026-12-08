@@ -363,7 +363,7 @@ void YOLO26TRT::infer(const cv::Mat & img, PreprocessInfo & info, TimingInfo * t
 
   auto infer_start = preprocess_end;
   context_->setInputTensorAddress(engine_->getIOTensorName(input_index_), buffers_[input_index_]);
-  context_->setOutputTensorAddress(engine_->getIOTensorName(output_index_), buffers_[output_index_]);
+  context_->setTensorAddress(engine_->getIOTensorName(output_index_), buffers_[output_index_]);
   if (!context_->enqueueV3(stream_)) {
     throw std::runtime_error("YOLO26 TensorRT enqueueV3 failed");
   }

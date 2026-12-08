@@ -97,11 +97,18 @@ void Gimbal::send(io::VisionToGimbal VisionToGimbal)
   tx_data_.crc16 = tools::get_crc16(
     reinterpret_cast<uint8_t *>(&tx_data_), sizeof(tx_data_) - sizeof(tx_data_.crc16));
 
+  const auto t = std::chrono::steady_clock::now();
+  uint8_t status = SerialRecorder::STATUS_HEAD;
   try {
     serial_.write(reinterpret_cast<uint8_t *>(&tx_data_), sizeof(tx_data_));
+    status |= SerialRecorder::STATUS_OK;
   } catch (const std::exception & e) {
+    status |= SerialRecorder::STATUS_ERR;
     tools::logger()->warn("[Gimbal] Failed to write serial: {}", e.what());
   }
+  recorder_.record(
+    SerialRecorder::DIR_TX, reinterpret_cast<const uint8_t *>(&tx_data_), sizeof(tx_data_), t,
+    status);
 }
 
 void Gimbal::send(
@@ -119,11 +126,18 @@ void Gimbal::send(
   tx_data_.crc16 = tools::get_crc16(
     reinterpret_cast<uint8_t *>(&tx_data_), sizeof(tx_data_) - sizeof(tx_data_.crc16));
 
+  const auto t = std::chrono::steady_clock::now();
+  uint8_t status = SerialRecorder::STATUS_HEAD;
   try {
     serial_.write(reinterpret_cast<uint8_t *>(&tx_data_), sizeof(tx_data_));
+    status |= SerialRecorder::STATUS_OK;
   } catch (const std::exception & e) {
+    status |= SerialRecorder::STATUS_ERR;
     tools::logger()->warn("[Gimbal] Failed to write serial: {}", e.what());
   }
+  recorder_.record(
+    SerialRecorder::DIR_TX, reinterpret_cast<const uint8_t *>(&tx_data_), sizeof(tx_data_), t,
+    status);
 }
 
 bool Gimbal::read(uint8_t * buffer, size_t size)
@@ -166,9 +180,17 @@ void Gimbal::read_thread()
     }
 
     if (!tools::check_crc16(reinterpret_cast<uint8_t *>(&rx_data_), sizeof(rx_data_))) {
+      // CRC 错误的完整帧也保留下来，便于离线统计错帧率
+      recorder_.record(
+        SerialRecorder::DIR_RX, reinterpret_cast<const uint8_t *>(&rx_data_), sizeof(rx_data_), t,
+        SerialRecorder::STATUS_HEAD);
       tools::logger()->debug("[Gimbal] CRC16 check failed.");
       continue;
     }
+
+    recorder_.record(
+      SerialRecorder::DIR_RX, reinterpret_cast<const uint8_t *>(&rx_data_), sizeof(rx_data_), t,
+      SerialRecorder::STATUS_HEAD | SerialRecorder::STATUS_OK);
 
     error_count = 0;
     Eigen::Quaterniond q(rx_data_.q[0], rx_data_.q[1], rx_data_.q[2], rx_data_.q[3]);

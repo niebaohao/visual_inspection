@@ -381,6 +381,10 @@ class NativeHost:
             return self.status()
         if action == 'decode':
             return self._decode(payload)
+        if action == 'replay':
+            return self._replay(payload)
+        if action == 'udp-resume':
+            return self.app.resume_udp()
         request = _NativeRequest(action, payload)
         self.bridge.requested.emit(request)
         if not request.event.wait(REQUEST_TIMEOUT_S):
@@ -420,6 +424,30 @@ class NativeHost:
             result = {'path': path}
         self._remember(result.get('path') or path)
         return result
+
+    def _replay(self, payload):
+        """Pick a .bin file on the GUI thread, then start offline replay."""
+        path = payload.get('path')
+        speed = payload.get('speed')
+        if path:
+            chosen = Path(str(path)).expanduser()
+            if not chosen.is_file():
+                raise ValueError(f'离线回放文件不存在：{path}')
+            path = str(chosen.resolve())
+        else:
+            request = _NativeRequest('decode-pick', {})
+            self.bridge.requested.emit(request)
+            if not request.event.wait(REQUEST_TIMEOUT_S):
+                raise ValueError('原生文件对话框等待超时（桌面窗口无响应）')
+            if request.error is not None:
+                raise ValueError(str(request.error))
+            picked = request.result if isinstance(request.result, dict) else {}
+            if picked.get('cancelled') or not picked.get('path'):
+                return {'cancelled': True}
+            path = picked['path']
+        result = self.app.start_offline_replay(path, speed=speed)
+        self._remember(path)
+        return {'replay': result, 'path': path}
 
     def status(self):
         try:

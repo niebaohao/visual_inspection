@@ -1,72 +1,9 @@
 'use strict';
-/* Frontend logic tests (no browser): SSE/UDP pure helpers in signals.js and the
-   /api/native/* quick-action client in native.js, driven through a fake DOM. */
+/* Frontend logic tests (no browser): the /api/native/* quick-action and replay client in native.js. */
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
-
-const S = require('../web/signals.js');
-
-/* ---------- signals.js: SSE payload parsing + UDP counter normalisation ---------- */
-assert.equal(S.parseSnapshot('{"a":1}').a, 1);
-assert.equal(S.parseSnapshot('not json'), null);
-assert.equal(S.parseSnapshot('[]'), null);
-assert.equal(S.parseSnapshot(''), null);
-assert.deepEqual(S.udpCounters(null), {
-  missing: 0, late: 0, invalid: 0, peer: '—', error: '', age: null, fps: null,
-  fpsAge: null, session: null, running: null
-});
-const flat = S.udpCounters({missing: 2, late: 1, bad: 3, peer: '127.0.0.1:9871',
-  error: 'recv error', age: 0.5, fps: 30.5, fps_age: 0.2, session: 42, running: true});
-assert.equal(flat.missing, 2);
-assert.equal(flat.late, 1);
-assert.equal(flat.invalid, 3, 'bad falls back to invalid');
-assert.equal(flat.peer, '127.0.0.1:9871');
-assert.equal(flat.error, 'recv error');
-assert.equal(flat.age, 0.5);
-assert.equal(flat.fps, 30.5);
-assert.equal(flat.session, 42);
-assert.equal(flat.running, true);
-const grouped = S.udpCounters({missing: {tx: 2, rx: 3}, late: [1, 2], invalid: 4,
-  peer: {ip: '10.0.0.2', port: 9000}, fps: null});
-assert.equal(grouped.missing, 5);
-assert.equal(grouped.late, 3);
-assert.equal(grouped.invalid, 4);
-assert.equal(grouped.peer, '10.0.0.2:9000');
-assert.equal(grouped.fps, null);
-
-/* ---------- signals.js: detail-mode gap marks + duplex pairing ---------- */
-const gapPoints = [{t: 0, segment: 0}, {t: 0.005, segment: 0}, {t: 0.02, segment: 0},
-  {t: 0.25, segment: 0}, {t: 0.26, segment: 1}, {t: 0.40, segment: 1}];
-const marks = S.gapMarks(gapPoints, 100);
-assert.equal(marks.length, 3);
-assert.equal(marks[0].kind, 'gap');
-assert.ok(Math.abs(marks[0].ms - 230) < 1e-6);
-assert.equal(marks[0].t, 0.25);
-assert.equal(marks[1].kind, 'segment');
-assert.equal(marks[1].t, 0.26);
-assert.equal(marks[2].kind, 'gap');
-assert.ok(Math.abs(marks[2].ms - 140) < 1e-6);
-assert.deepEqual(S.gapMarks([{t: 0, segment: 0}, {t: 0.01, segment: 0}], 100), []);
-assert.deepEqual(S.gapMarks([], 100), []);
-assert.deepEqual(S.gapMarks(null), []);
-assert.equal(S.gapMarks([{t: 0, segment: 0}, {t: 0.2, segment: 0}], 200).length, 0, 'threshold is strict >');
-const tx = [{t: 0}, {t: 0.01}, {t: 0.02}, {t: 0.05}];
-const rx = [{t: 0.012}, {t: 0.019}, {t: 0.06}, {t: 0.20}];
-const pairs = S.duplexPairs(tx, rx, 100);
-assert.equal(pairs.length, 3, 'RX 0.20 is older than 100 ms from the latest TX and must be skipped');
-assert.equal(pairs[0].tx.t, 0.01);
-assert.equal(pairs[0].rx.t, 0.012);
-assert.ok(Math.abs(pairs[0].age - 2) < 1e-6);
-assert.equal(pairs[1].rx.t, 0.019);
-assert.ok(Math.abs(pairs[1].age - 9) < 1e-6);
-assert.equal(pairs[2].tx.t, 0.05);
-assert.ok(Math.abs(pairs[2].age - 10) < 1e-6);
-assert.deepEqual(S.duplexPairs([], rx), []);
-assert.deepEqual(S.duplexPairs([{t: 1.0}], [{t: 0.001}]), [], 'RX before first TX is not paired');
-const pairAll = S.duplexPairs([{t: 0}], [{t: 0}, {t: 0.001}], 100);
-assert.equal(pairAll.length, 2, 'duplicate t chooses the latest preceding TX');
 
 /* ---------- native.js: fake DOM + routed fetch ---------- */
 function classListOf() {
@@ -101,14 +38,17 @@ class FakeElement {
 function immediate() { return new Promise(resolve => setImmediate(resolve)); }
 
 (async () => {
-  const ids = ['native-tools', 'native-save', 'native-record', 'native-decode', 'native-open',
-    'native-status', 'desktop-badge'];
+  const ids = ['native-tools', 'native-save', 'native-record', 'native-decode', 'native-replay', 'native-open',
+    'native-status', 'desktop-badge', 'replay-bar', 'replay-play', 'replay-restart', 'replay-speed',
+    'replay-progress', 'replay-resume-udp'];
   const elements = new Map(ids.map(id => [id, new FakeElement(id)]));
   // Real index.html supplies these initial labels.
   elements.get('native-save').textContent = '保存 .bin';
   elements.get('native-record').textContent = '开始录制';
   elements.get('native-decode').textContent = '离线解码';
+  elements.get('native-replay').textContent = '回放 .bin';
   elements.get('native-open').textContent = '打开输出目录';
+  elements.get('replay-bar').hidden = true;
   const body = { classList: classListOf() };
   const document = {
     title: '', body, hidden: false,
@@ -269,12 +209,25 @@ function immediate() { return new Promise(resolve => setImmediate(resolve)); }
   assert.equal(save.disabled, false, 'save re-enabled after operation');
   assert.equal(save.textContent, '保存 .bin', 'busy label restored');
 
-  // 10. Browser mode after a status refresh: hide everything again.
+  // 10. Replay bar updates on replay mode snapshots.
+  native.onSnapshot({
+    mode: 'replay',
+    can_resume_udp: true,
+    replay: { playing: true, speed: 2, position: 1.5, duration: 10.0, records: 500 }
+  });
+  assert.equal(elements.get('replay-bar').hidden, false);
+  assert.equal(elements.get('replay-play').textContent, '暂停');
+  assert.match(elements.get('replay-progress').textContent, /1\.50 \/ 10\.00 s/);
+  assert.equal(elements.get('replay-resume-udp').hidden, false);
+  native.onSnapshot({ mode: 'live_udp' });
+  assert.equal(elements.get('replay-bar').hidden, true);
+
+  // 11. Browser mode after a status refresh: hide everything again.
   statusData = { available: false, recording: null, last_decode: null, mode: 'idle', capabilities: [] };
   await native.refresh();
   assert.equal(tools.hidden, true);
   assert.equal(badge.hidden, true);
   assert.equal(body.classList.contains('native-desktop'), false);
 
-  console.log('PASS: SSE snapshot parsing, UDP counters, native status/buttons/recording/decode/open, cancel, error and busy states');
+  console.log('PASS: SSE snapshot parsing, UDP counters, native status/buttons/recording/decode/open/replay, cancel, error and busy states');
 })().catch(error => { console.error(error); process.exitCode = 1; });

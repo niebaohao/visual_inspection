@@ -10,11 +10,20 @@
     save: get('native-save'),
     record: get('native-record'),
     decode: get('native-decode'),
+    replay: get('native-replay'),
     open: get('native-open')
+  };
+  const replayUI = {
+    bar: get('replay-bar'),
+    play: get('replay-play'),
+    restart: get('replay-restart'),
+    speed: get('replay-speed'),
+    progress: get('replay-progress'),
+    resumeUdp: get('replay-resume-udp')
   };
   const status = get('native-status');
   const badge = get('desktop-badge');
-  const allButtons = [buttons.save, buttons.record, buttons.decode, buttons.open].filter(Boolean);
+  const allButtons = [buttons.save, buttons.record, buttons.decode, buttons.replay, buttons.open].filter(Boolean);
   const state = {
     available: false,
     busy: false,
@@ -50,10 +59,11 @@
     return !!value && value.active !== false && !value.finished;
   }
   function allowed(name) {
+    if (name === 'replay') return true;
     return !state.capabilities.length || state.capabilities.indexOf(name) >= 0;
   }
   function syncButtons() {
-    for (const name of ['save', 'record', 'decode', 'open']) {
+    for (const name of ['save', 'record', 'decode', 'replay', 'open']) {
       const button = buttons[name];
       if (!button) continue;
       let disabled = state.busy || !state.available || !allowed(name);
@@ -64,10 +74,33 @@
   }
   function updateRecording(recording) {
     state.recording = recording || null;
-    if (buttons.record && !state.busy) buttons.record.textContent = recordingActive() ? '停止录制' : '开始录制';
+    if (buttons.record && !state.busy) {
+      const active = recordingActive();
+      const written = active && state.recording && Number.isFinite(state.recording.written)
+        ? ' (' + state.recording.written + ')' : '';
+      buttons.record.textContent = active ? '停止录制' : '开始录制';
+      buttons.record.title = active && state.recording && state.recording.path
+        ? '录制中' + written + ' · ' + state.recording.path
+        : '开始/停止把原始字节录制到 records/serial/*.bin';
+    }
     const error = (state.recording && state.recording.error) || '';
     if (error && error !== state.recordingError) setStatus('录制写入错误：' + error, 'error');
     state.recordingError = error;
+  }
+  function updateReplayBar(data) {
+    if (!replayUI.bar) return;
+    const isReplay = !!(data && data.mode === 'replay' && data.replay);
+    replayUI.bar.hidden = !isReplay;
+    if (!isReplay) return;
+    const rep = data.replay;
+    if (replayUI.play) replayUI.play.textContent = rep.playing ? '暂停' : '播放';
+    if (replayUI.speed && Number.isFinite(rep.speed)) replayUI.speed.value = String(rep.speed);
+    if (replayUI.progress) {
+      const pos = Number.isFinite(rep.position) ? rep.position.toFixed(2) : '0.00';
+      const dur = Number.isFinite(rep.duration) ? rep.duration.toFixed(2) : '0.00';
+      replayUI.progress.textContent = `${pos} / ${dur} s (${rep.records || 0} 帧)`;
+    }
+    if (replayUI.resumeUdp) replayUI.resumeUdp.hidden = !data.can_resume_udp;
   }
   function useDecode(result) {
     if (!result || typeof result !== 'object') return;
@@ -173,6 +206,18 @@
       refreshStatus();
     }
   }));
+  if (buttons.replay) buttons.replay.addEventListener('click', () => runOperation(buttons.replay, '加载中…', async () => {
+    setStatus('请选择要交互回放的 .bin 日志…');
+    try {
+      const result = await postNative('/api/native/replay', { path: null });
+      if (result.cancelled) { setStatus('已取消回放'); return; }
+      setStatus('已载入离线回放 · ' + (result.path || ''), 'ok');
+    } catch (error) {
+      setStatus('载入回放失败：' + error.message, 'error');
+    } finally {
+      refreshStatus();
+    }
+  }));
   if (buttons.open) buttons.open.addEventListener('click', () => {
     if (!state.lastOutputDir) return;
     return runOperation(buttons.open, '打开中…', async () => {
@@ -185,6 +230,28 @@
       }
     });
   });
+
+  if (replayUI.play) replayUI.play.addEventListener('click', async () => {
+    const action = replayUI.play.textContent === '暂停' ? 'pause' : 'play';
+    try { await postNative('/api/replay/control', { action }); } catch (error) { setStatus('回放控制失败：' + error.message, 'error'); }
+  });
+  if (replayUI.restart) replayUI.restart.addEventListener('click', async () => {
+    try { await postNative('/api/replay/control', { action: 'restart' }); } catch (error) { setStatus('重播失败：' + error.message, 'error'); }
+  });
+  if (replayUI.speed) replayUI.speed.addEventListener('change', async event => {
+    try { await postNative('/api/replay/control', { action: 'speed', speed: Number(event.target.value) }); } catch (error) { setStatus('倍速设置失败：' + error.message, 'error'); }
+  });
+  if (replayUI.resumeUdp) replayUI.resumeUdp.addEventListener('click', async () => {
+    try {
+      await postNative('/api/native/udp/resume', {});
+      setStatus('已切换回 UDP 实时监听', 'ok');
+    } catch (error) {
+      setStatus('切换回 UDP 失败：' + error.message, 'error');
+    } finally {
+      refreshStatus();
+    }
+  });
+
   // app.js 在每份数据快照后回调，录制状态随 SSE 实时刷新（另有低频 status 兜底）。
   window.ServalNative = {
     refresh: refreshStatus,
@@ -195,7 +262,9 @@
       status: status ? status.textContent : ''
     }),
     onSnapshot: data => {
-      if (!state.available || !data || state.busy) return;
+      if (!data) return;
+      updateReplayBar(data);
+      if (!state.available || state.busy) return;
       if (Object.prototype.hasOwnProperty.call(data, 'recording')) updateRecording(data.recording);
       // UDP 会话切换会在后端自动结束录制；把原因顺手提示一次。
       const udp = data.udp;

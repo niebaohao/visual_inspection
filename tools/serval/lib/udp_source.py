@@ -68,6 +68,9 @@ class UdpSource:
         self.detail_last_at = {}
         self.detail_count = {0: 0, 1: 0}
         self.gap_events = deque(maxlen=GAP_LIMIT)
+        self._detail_cache = None
+        self._detail_cache_records = -1
+        self._detail_cache_at = 0.0
         self.socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 * 1024 * 1024)
@@ -196,9 +199,12 @@ class UdpSource:
                 add_record(name, payload, timestamp=timestamp, exact_t=exact_t,
                            crc_ok=crc_ok, values=values,
                            error='' if failure is None else str(failure),
-                           status=status, log_seq=seq, log_ns=ns)
+                           status=status, log_seq=seq, log_ns=ns, notify=False)
                 if values is not None:
                     self.frame_count += 1
+            if records:
+                with self.store.updated:
+                    self.store.updated.notify_all()
         return len(records)
 
     # -- high-rate detail statistics --------------------------------------
@@ -295,6 +301,9 @@ class UdpSource:
         self.detail_last_at.clear()
         self.detail_count = {0: 0, 1: 0}
         self.gap_events.clear()
+        self._detail_cache = None
+        self._detail_cache_records = -1
+        self._detail_cache_at = 0.0
 
     # -- recording --------------------------------------------------------
     def _stop_recording(self, reason):
@@ -354,7 +363,7 @@ class UdpSource:
     def running(self):
         return self.thread.is_alive() and not self.stop_event.is_set() and not self.error
 
-    def snapshot(self):
+    def snapshot(self, *, include_detail=True):
         now = time.monotonic()
         with self.lock:
             fresh = (self.fps is not None and self.fps_at is not None
@@ -380,22 +389,38 @@ class UdpSource:
                 recorder=None,
             )
             recorder = self.recorder
-            # Copy the bounded interval rings and compute the statistics after
-            # releasing the lock: sorting <=512 samples never delays packet ingest.
-            interval_copies = {direction: list(values)
-                               for direction, values in self.interval_samples.items()}
-            arrival_copies = {direction: list(values)
-                              for direction, values in self.arrival_samples.items()}
-            interval_moments = {direction: list(moments)
-                                for direction, moments in self.interval_moments.items()}
-            arrival_moments = {direction: list(moments)
-                               for direction, moments in self.arrival_moments.items()}
-            detail_counts = dict(self.detail_count)
-            gap_events = list(self.gap_events)
-            detail_capacity = self.detail_capacity
-        data['detail'] = self._detail_snapshot(interval_copies, arrival_copies,
-                                               interval_moments, arrival_moments,
-                                               detail_counts, gap_events, detail_capacity)
+            interval_copies = None
+            if include_detail:
+                cache_valid = (
+                    self._detail_cache is not None
+                    and (self._detail_cache_records == self.records
+                         or now - self._detail_cache_at < 0.2)
+                )
+                if cache_valid:
+                    data['detail'] = self._detail_cache
+                else:
+                    # Copy bounded interval rings and sort outside the lock.
+                    interval_copies = {direction: list(values)
+                                       for direction, values in self.interval_samples.items()}
+                    arrival_copies = {direction: list(values)
+                                      for direction, values in self.arrival_samples.items()}
+                    interval_moments = {direction: list(moments)
+                                        for direction, moments in self.interval_moments.items()}
+                    arrival_moments = {direction: list(moments)
+                                       for direction, moments in self.arrival_moments.items()}
+                    detail_counts = dict(self.detail_count)
+                    gap_events = list(self.gap_events)
+                    detail_capacity = self.detail_capacity
+                    records_mark = self.records
+        if include_detail and interval_copies is not None:
+            detail = self._detail_snapshot(interval_copies, arrival_copies,
+                                           interval_moments, arrival_moments,
+                                           detail_counts, gap_events, detail_capacity)
+            with self.lock:
+                self._detail_cache = detail
+                self._detail_cache_records = records_mark
+                self._detail_cache_at = now
+            data['detail'] = detail
         if recorder is not None:
             data['recorder'] = recorder.snapshot()
         # Record-level CRC/status rejections are kept by Store; expose them here so

@@ -1,10 +1,28 @@
 import math
 import unittest
 from lib.analysis import aligned_errors, response_summary, step_response
+from lib.latency import estimate_follow_delay
 
 
 def frame(t,direction,yaw,mode=1):
     return dict(t=t,direction=direction,values=dict(yaw=yaw,pitch=yaw,mode=mode))
+
+
+def motion_frames(yaw_lag=.12, pitch_lag=.08, wrap=False):
+    def wave(t):
+        return .35 * math.sin(4 * t) + .12 * math.sin(9 * t) + .06 * math.sin(17 * t)
+    frames = []
+    for i in range(651):
+        t = i * .01
+        yaw = 3.1 + wave(t) if wrap else wave(t)
+        actual = 3.1 + wave(t + .001 - yaw_lag) if wrap else .9 * wave(t + .001 - yaw_lag) + .03
+        if wrap:
+            yaw, actual = math.remainder(yaw, 2 * math.pi), math.remainder(actual, 2 * math.pi)
+        frames.extend([
+            dict(t=t, direction='tx', values=dict(mode=1, yaw=yaw, pitch=wave(t))),
+            dict(t=t + .001, direction='rx', values=dict(mode=1, yaw=actual, pitch=wave(t + .001 - pitch_lag))),
+        ])
+    return sorted(frames, key=lambda f: f['t'])
 
 
 class AnalysisTests(unittest.TestCase):
@@ -46,6 +64,28 @@ class AnalysisTests(unittest.TestCase):
             if f['direction']=='tx' and f['t']>.5:
                 f['values']['pitch']+=f['t']*.2
         self.assertEqual(step_response(data,0,2,'pitch')['status'],'unavailable')
+
+
+class FollowDelayTests(unittest.TestCase):
+    def test_recovers_known_lag_with_independent_sampling_gain_and_offset(self):
+        result = estimate_follow_delay(motion_frames(), 6.51)
+        self.assertEqual(result['yaw']['delay_ms'], 120)
+        self.assertEqual(result['pitch']['delay_ms'], 80)
+        self.assertGreater(result['yaw']['correlation'], .999)
+
+    def test_yaw_wrapping_does_not_create_false_lag(self):
+        result = estimate_follow_delay(motion_frames(wrap=True), 6.51)
+        self.assertEqual(result['yaw']['delay_ms'], 120)
+
+    def test_no_control_stale_and_stationary_are_not_reported_as_zero_delay(self):
+        frames = motion_frames()
+        self.assertEqual(estimate_follow_delay(frames, 9)['yaw']['status'], 'stale')
+        frames[-2]['values']['mode'] = 0
+        self.assertEqual(estimate_follow_delay(frames, 6.51)['yaw']['status'], 'not_controlled')
+        frames = motion_frames()
+        for f in frames:
+            f['values']['yaw'] = .1
+        self.assertEqual(estimate_follow_delay(frames, 6.51)['yaw']['status'], 'no_motion')
 
 
 if __name__=='__main__':

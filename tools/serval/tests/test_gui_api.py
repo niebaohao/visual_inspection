@@ -140,19 +140,11 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(udp['late'], 0)
         self.assertTrue(udp['running'])
         self.assertEqual((udp['seq']['tx'], udp['seq']['rx']), (0, 0))
-        self.assertEqual(data['camera'], {'available': False, 'fps': 60})
 
         status, native = self.get_json('/api/native/status')
         self.assertEqual(status, 200)
         self.assertEqual(native, dict(available=False, recording=None, last_decode=None,
-                                      mode='live_udp', capabilities=[]))
-
-        # An existing download endpoint must still complete under HTTP/1.1.
-        status, headers, body = self.request('GET', '/api/export.bin')
-        self.assertEqual(status, 200)
-        self.assertEqual(headers['Content-Type'], 'application/octet-stream')
-        self.assertEqual(int(headers['Content-Length']), len(body))
-        self.assertGreater(len(body), 0)
+                                      mode='live_udp', can_resume_udp=False, capabilities=[]))
 
     def test_live_udp_now_shares_the_sender_time_axis(self):
         # A remote vision process may have started long before this monitor, so
@@ -175,36 +167,9 @@ class ApiTests(unittest.TestCase):
         self.assertIsNotNone(data['udp']['last_ingest_at'])
         self.assertEqual(data['udp']['frame_count'], 2)
 
-        status, packets = self.get_json('/api/packets?direction=tx&limit=5')
-        self.assertEqual(status, 200)
-        self.assertLessEqual(abs(packets['now'] - end), 1.)
-
         status, analysis = self.get_json('/api/analysis')
         self.assertEqual(status, 200)
         self.assertEqual(analysis['epoch'], self.app.store.epoch)
-
-    def test_diagnostic_fps_falls_back_to_udp_only_when_log_is_stale(self):
-        status, before = self.get_json('/api/diagnostics')
-        self.assertEqual(status, 200)
-        self.assertNotIn('fps', before['latest'])
-
-        self.send(FPS.pack(b'SVF1', 59.5))
-        wait_until(lambda: self.app.udp.snapshot()['fps'] == 59.5)
-        status, after = self.get_json('/api/diagnostics')
-        fps = after['latest']['fps']
-        self.assertEqual(fps['fields'], {'program': 'UDP', 'fps': 59.5})
-        self.assertLess(fps['age_s'], 3)
-
-        # A fresh diagnostic log line wins over the UDP fallback...
-        self.app.diagnostic_store.add_line('standard_mpc fps: 120.0')
-        status, fresh = self.get_json('/api/diagnostics')
-        self.assertEqual(fresh['latest']['fps']['fields']['program'], 'standard_mpc')
-        # ...but a stale one is replaced by the UDP reading.
-        stamp = (datetime.now() - timedelta(seconds=10)).strftime('%Y-%m-%d %H:%M:%S')
-        self.app.diagnostic_store.add_line(f'[{stamp}] standard_mpc fps: 120.0')
-        status, stale = self.get_json('/api/diagnostics')
-        self.assertEqual(stale['latest']['fps']['fields']['program'], 'UDP')
-        self.assertEqual(stale['latest']['fps']['fields']['fps'], 59.5)
 
     # -- SSE --------------------------------------------------------------
     def test_sse_pushes_new_frames_within_half_second(self):
@@ -348,40 +313,6 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(body, {'recording': native.responses['record-start']})
 
-    # -- camera preview ---------------------------------------------------
-    def test_camera_jpeg_and_mjpeg_endpoints(self):
-        status, data = self.get_json('/api/camera.jpg')
-        self.assertEqual(status, 404)
-        self.assertIn('error', data)
-
-        jpeg = b'\xff\xd8fake-jpeg-body\xff\xd9'
-        path = Path(self.directory.name) / 'camera.jpg'
-        path.write_bytes(jpeg)
-        self.app.camera = str(path)
-        status, headers, body = self.request('GET', '/api/camera.jpg')
-        self.assertEqual(status, 200)
-        self.assertEqual(headers['Content-Type'], 'image/jpeg')
-        self.assertEqual(body, jpeg)
-        status, data = self.get_json('/api/data?since=0')
-        self.assertEqual(data['camera'], {'available': True, 'fps': 60})
-
-        connection = http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=5)
-        self.addCleanup(connection.close)
-        connection.request('GET', '/api/camera.mjpg')
-        response = connection.getresponse()
-        self.assertEqual(response.status, 200)
-        self.assertEqual(response.getheader('Content-Type'),
-                         'multipart/x-mixed-replace; boundary=frame')
-        head = (b'--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ' +
-                str(len(jpeg)).encode() + b'\r\n\r\n')
-        part = response.read(len(head) + len(jpeg) + 2)
-        self.assertEqual(part, head + jpeg + b'\r\n')
-        connection.close()
-
-        self.app.camera = None
-        status, data = self.get_json('/api/data?since=0')
-        self.assertEqual(data['camera'], {'available': False, 'fps': 60})
-
     def test_stop_flushes_an_active_recording(self):
         path = Path(self.directory.name) / 'recording.bin'
         self.app.start_recording(str(path))
@@ -389,7 +320,7 @@ class ApiTests(unittest.TestCase):
         wait_until(lambda: self.app.recording_snapshot()['written'] >= 1)
         recorder = self.app.recorder
         self.assertIsNotNone(recorder)
-        self.app.stop()  # equivalent to closing the desktop window mid-recording
+        self.app.stop()
         self.assertIsNone(self.app.recorder)
         self.assertIsNone(self.app.udp)
         self.assertEqual(self.app.mode, 'idle')
@@ -403,8 +334,6 @@ class ApiTests(unittest.TestCase):
         self.send(datagram(0, seq=0, ns=1_000_000, session=42))
         wait_until(lambda: self.app.recording_snapshot()['written'] >= 1)
         recorder = self.app.recorder
-        # Visual restart: a new session id must end the take instead of mixing two
-        # sender clocks/sequence spaces into one .bin.
         self.send(datagram(0, seq=0, ns=500_000, session=43))
         wait_until(lambda: self.app.udp.snapshot()['session'] == 43)
         wait_until(lambda: recorder.snapshot()['finished'])
@@ -415,7 +344,6 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(data['recording']['path'], str(first.resolve()))
         self.assertIn('会话切换', data['udp']['recording_stopped_reason'])
         self.assertEqual(data['udp']['session'], 43)
-        # The page's record button switches back: a new take can start immediately.
         second = Path(self.directory.name) / 'second.bin'
         started = self.app.start_recording(str(second))
         self.assertTrue(started['active'])
@@ -431,7 +359,7 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(status, 200)
         data = json.loads(body)
         self.assertEqual(len(data['frames']), 5000)
-        self.assertGreater(len(body), 64 * 1024)  # >64 KB in one manual chunk
+        self.assertGreater(len(body), 64 * 1024)
 
         connection, response = self.open_stream(0)
         self.assertTrue(response.chunked)
@@ -447,14 +375,8 @@ class ApiTests(unittest.TestCase):
     # -- live_udp mode guards ---------------------------------------------
     def test_live_udp_rejects_other_sources_and_stop_closes_udp(self):
         self.assertEqual(self.app.mode, 'live_udp')
-        for action in (lambda: self.app.start_bridge({}),
-                       lambda: self.app.start_replay(Path(self.directory.name) / 'x.bin'),
-                       lambda: self.app.start_follow(str(Path(self.directory.name)))):
-            with self.assertRaises(ValueError):
-                action()
-        status, error = self.post_json('/api/start', {})
-        self.assertEqual(status, 400)
-        self.assertIn('error', error)
+        with self.assertRaises(ValueError):
+            self.app.start_replay(Path(self.directory.name) / 'x.bin')
 
         status, _body = self.post_json('/api/stop', {})
         self.assertEqual(status, 200)

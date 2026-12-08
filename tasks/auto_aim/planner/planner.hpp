@@ -33,6 +33,8 @@ struct Plan
 class Planner
 {
 public:
+  /// 调试显示用：最近一次 plan() 中“弹丸命中时刻”所瞄准装甲板的世界系位姿 (x, y, z, yaw)，
+  /// 不含 MPC 参考轨迹末尾额外 0.5 s 的向前预测，不能用于控制逻辑。
   Eigen::Vector4d debug_xyza;
   Planner(const std::string & config_path);
 
@@ -50,6 +52,10 @@ private:
 
   void setup_yaw_solver(const std::string & config_path);
   void setup_pitch_solver(const std::string & config_path);
+
+  Eigen::Matrix<double, 2, 1> aim(const Target &target, double bullet_speed);
+  Eigen::Vector4d aim_with_vel(const Target &target, double bullet_speed);
+  Trajectory get_trajectory(Target & target, double yaw0, double bullet_speed);
 
   Eigen::Matrix<double, 2, 1> aim(const Target & target, double bullet_speed);
   Trajectory get_trajectory(Target & target, double yaw0, double bullet_speed);

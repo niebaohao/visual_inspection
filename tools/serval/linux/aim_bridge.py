@@ -1,38 +1,16 @@
 #!/usr/bin/env python3
-"""Jetson/Linux low-latency entry: launch auto-aim and broadcast raw binary UDP to Windows.
-
-Design (Orin NX compute is limited):
-
-* Linux does **no** protocol decode, no CRC check, no plotting, no HTTP/SSE server.
-  It only starts the existing vision binary; the C++ SerialRecorder hook (unchanged)
-  copies raw serial TX/RX frames and broadcasts binary ``SVL1`` datagrams to Windows.
-* Windows receives the binary UDP stream and performs *all* decoding, timestamp
-  alignment, plotting, recording and offline decoding.
-* The aim/control path is untouched: this launcher adds no serial writes and no
-  control commands; it only sets the observation environment variables.
-
-Usage::
-
-    # Windows receiver must be started first:
-    #   py -3 tools/serval/windows/windows_gui.py --port 9871
-    python3 tools/serval/linux/aim_bridge.py --config configs/balance1.yaml \\
-        --binary standard_mpc --target 192.168.1.100 --port 9871
-
-    python3 tools/serval/linux/aim_bridge.py --config configs/balance1.yaml \\
-        --binary standard_debug_mpc --target 192.168.1.100 --record
-
-Ctrl+C stops the vision process started by this launcher (equivalent to the old
-``native_watch.py`` Ctrl+C).  For a local, on-Jetson window use ``jetson_gui.py``
-(optional, costs CPU/GPU) or ``native_watch.py`` (classic PyQtGraph).
-"""
+"""Jetson/Linux low-latency launcher: run auto-aim and stream raw binary UDP to Windows."""
 import argparse
 import ipaddress
 import mmap
 import os
 from pathlib import Path
+import re
 import signal
+import socket
 import subprocess
 import sys
+import threading
 import time
 
 SERVAL_ROOT = Path(__file__).resolve().parents[1]
@@ -42,8 +20,30 @@ if str(SERVAL_ROOT) not in sys.path:
 LOCAL_BINARIES = ('standard_mpc', 'standard_debug_mpc')
 
 
+def read_project_config(path):
+    """Read top-level com_port / auto_fire / enemy_color scalars without rewriting YAML."""
+    result = {'path': str(Path(path).resolve()), 'enemy_color': None, 'com_port': None,
+              'enemy_color_source': None, 'auto_fire': None}
+    pattern = re.compile(
+        r"""^(enemy_color|com_port|enemy_color_source|auto_fire):\s*(?:"([^"]*)"|'([^']*)'|([^#\s]+))\s*(?:#.*)?$"""
+    )
+    seen = set()
+    for line in Path(path).read_text(encoding='utf-8-sig').splitlines():
+        if not re.match(r'^(enemy_color|com_port|enemy_color_source|auto_fire):', line):
+            continue
+        match = pattern.fullmatch(line)
+        if not match or match[1] in seen:
+            raise ValueError('com_port / auto_fire / enemy_color 需为唯一的顶层单行标量')
+        seen.add(match[1])
+        result[match[1]] = next(v for v in match.groups()[1:] if v is not None)
+    if result['auto_fire'] is not None:
+        if result['auto_fire'].lower() not in ('true', 'false'):
+            raise ValueError('auto_fire 仅支持 true 或 false')
+        result['auto_fire'] = result['auto_fire'].lower() == 'true'
+    return result
+
+
 def log_tail(path, lines=40):
-    """Last lines of vision.log, printed when the vision process aborts."""
     try:
         text = Path(path).read_text(encoding='utf-8', errors='replace')
     except OSError:
@@ -66,33 +66,78 @@ def stop_child(process):
             process.wait()
 
 
+def _tail_fps_loop(log_path, target, port, stop_event):
+    """Forward occasional SVF1 vision FPS datagrams without touching serial or decoding."""
+    from lib.live_udp import FPS
+    offset = 0
+    pending = ''
+    last_sent = 0.0
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.setblocking(False)
+    try:
+        while not stop_event.is_set():
+            try:
+                with open(log_path, 'rb') as f:
+                    f.seek(0, os.SEEK_END)
+                    size = f.tell()
+                    if size < offset:
+                        offset = 0
+                    if size > offset:
+                        f.seek(offset)
+                        chunk = f.read(65536)
+                        offset = f.tell()
+                        pending += chunk.decode('utf-8', errors='replace')
+                        lines = pending.splitlines(keepends=True)
+                        if lines and not lines[-1].endswith(('\n', '\r')):
+                            pending = lines.pop()
+                        else:
+                            pending = ''
+                        latest_fps = None
+                        for line in lines:
+                            if 'fps:' not in line:
+                                continue
+                            tail = line[line.rfind('fps:') + 4:].strip().split()
+                            if tail:
+                                try:
+                                    val = float(tail[0])
+                                    if 0 <= val < 10000:
+                                        latest_fps = val
+                                except ValueError:
+                                    pass
+                        if latest_fps is not None and time.monotonic() - last_sent >= 0.4:
+                            try:
+                                sock.sendto(FPS.pack(b'SVF1', latest_fps), (target, port))
+                                last_sent = time.monotonic()
+                            except OSError:
+                                pass
+            except OSError:
+                pass
+            stop_event.wait(0.4)
+    finally:
+        sock.close()
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.ArgumentDefaultsHelpFormatter)
-    parser.add_argument('--config', default='configs/balance1.yaml',
-                        help='The YAML actually used by auto-aim (read only)')
-    parser.add_argument('--binary', default='standard_mpc',
-                        help='standard_mpc / standard_debug_mpc, or a binary path')
-    parser.add_argument('--project', type=Path, default=Path(__file__).resolve().parents[3],
-                        help='Project root that contains configs/ and build/')
-    parser.add_argument('--target', required=True,
-                        help='Windows receiver IPv4 address (binary UDP destination)')
-    parser.add_argument('--port', type=int, default=9871,
-                        help='UDP port listened by the Windows receiver')
-    parser.add_argument('--record', action='store_true',
-                        help='Also write the complete raw serial log on Jetson (.bin)')
+    parser.add_argument('--config', default='configs/balance1.yaml', help='视觉 YAML（只读）')
+    parser.add_argument('--binary', default='standard_mpc', help='standard_mpc / standard_debug_mpc 或路径')
+    parser.add_argument('--project', type=Path, default=Path(__file__).resolve().parents[3], help='工程根目录')
+    parser.add_argument('--target', required=True, help='Windows 接收端 IPv4')
+    parser.add_argument('--port', type=int, default=9871, help='UDP 目标端口')
+    parser.add_argument('--record', action='store_true', help='同时在 Jetson 录制原始 .bin')
+    parser.add_argument('--no-fps', action='store_true', help='关闭视觉 FPS 轻量转发')
     args = parser.parse_args(argv)
 
     if os.name != 'posix':
-        parser.error('Run aim_bridge.py on Orin/Linux; use windows/windows_gui.py on Windows')
+        parser.error('请在 Jetson/Linux 上运行 aim_bridge.py；Windows 请运行 windows/windows_gui.py')
     try:
         target = str(ipaddress.IPv4Address(args.target))
     except ipaddress.AddressValueError:
-        parser.error('--target must be the Windows receiver IPv4 address')
+        parser.error('--target 必须是有效的 Windows IPv4 地址')
     if not 1 <= args.port <= 65535:
-        parser.error('--port must be 1..65535')
+        parser.error('--port 必须在 1..65535 之间')
 
-    from lib.passive import read_project_config
     root = args.project.resolve()
     binary_arg = Path('build') / args.binary if args.binary in LOCAL_BINARIES else Path(args.binary)
     config = (root / args.config).resolve()
@@ -100,20 +145,20 @@ def main(argv=None):
     settings = read_project_config(config)
     port = settings['com_port'] or ''
     if not port.startswith('/dev/'):
-        parser.error('Use the real physical /dev/ serial port in YAML, not the old PTY bridge')
+        parser.error('YAML 中 com_port 必须是实际物理串口（如 /dev/ttyACM0）')
     if not binary.is_file() or not os.access(binary, os.X_OK):
-        parser.error('Compile the selected vision binary first: ' + str(binary))
+        parser.error('请先编译视觉程序: ' + str(binary))
     with binary.open('rb') as source:
         with mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ) as content:
             if content.find(b'SP_SERIAL_UDP') < 0:
-                parser.error('Binary lacks live UDP support. Rebuild: cmake --build build '
-                             f'--target {binary_arg.name} -j2')
+                parser.error(f'视觉程序缺少 SP_SERIAL_UDP 支持，请重编: cmake --build build --target {binary_arg.name} -j2')
 
-    log_dir = root / 'records' / 'serial' / (
-        'aim_' + time.strftime('%Y%m%d_%H%M%S') + '_' + str(os.getpid()))
+    log_dir = root / 'records' / 'serial' / ('aim_' + time.strftime('%Y%m%d_%H%M%S') + '_' + str(os.getpid()))
     log_dir.mkdir(parents=True, exist_ok=False)
     log = log_dir / 'vision.log'
     vision = None
+    fps_stop = threading.Event()
+    fps_thread = None
     try:
         env = os.environ.copy()
         for name in ('SP_CAMERA_PREVIEW_JPEG', 'SP_CAMERA_PREVIEW_FPS'):
@@ -125,28 +170,27 @@ def main(argv=None):
                    SP_CONTROL_DEBUG='0')
         with log.open('xb') as output:
             vision = subprocess.Popen([str(binary), str(config)], cwd=str(root), env=env,
-                                      stdout=output, stderr=subprocess.STDOUT,
-                                      start_new_session=True)
-        print(f'Vision PID={vision.pid}; binary UDP -> {target}:{args.port}', flush=True)
+                                      stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
+        if not args.no_fps:
+            fps_thread = threading.Thread(
+                target=_tail_fps_loop, args=(log, target, args.port, fps_stop),
+                name='serval-fps-tail', daemon=True)
+            fps_thread.start()
+        print(f'Vision PID={vision.pid}; binary UDP -> {target}:{args.port}; auto_fire={settings["auto_fire"]}', flush=True)
         print(f'Log: {log}', flush=True)
-        print('Linux side: no decode/GUI/HTTP; raw serial frames are copied by the unchanged '
-              'C++ recorder and broadcast as binary UDP.', flush=True)
-        print(f'auto_fire={settings["auto_fire"]}; Serval adds no serial writes or control '
-              f'commands. Ctrl+C stops this vision process.', flush=True)
         while vision.poll() is None:
             time.sleep(.2)
         code = vision.returncode
         if code:
             print(f'Vision exited ({code}). Last lines of {log}:', flush=True)
-            tail = log_tail(log)
-            print(tail if tail.strip() else '(vision.log is empty)', flush=True)
-            print(f'Full log: {log}', flush=True)
-        else:
-            print(f'Vision exited (0); see {log}', flush=True)
+            print(log_tail(log) or '(vision.log is empty)', flush=True)
         return code
     except KeyboardInterrupt:
         return 0
     finally:
+        fps_stop.set()
+        if fps_thread is not None:
+            fps_thread.join(timeout=1)
         stop_child(vision)
 
 
