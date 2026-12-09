@@ -73,6 +73,14 @@ target_link_libraries(auto_buff_debug_mpc ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_
 target_link_libraries(uav ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_aim auto_buff tools io)
 target_link_libraries(uav_debug ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_aim tools io)
 
+##################rm_aim_sim 仿真接入##################
+# 只做 detect + 瞄准 + 射击，不接相机/电控/CAN/ROS。
+# 需要 Linux 同机同用户 + rm_aim_sim 图形模式；协议见 rm_aim_sim/docs/protocol.md。
+add_executable(sim_mpc src/sim_mpc.cpp src/sim_client.cpp)
+target_include_directories(sim_mpc PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(
+  sim_mpc ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_aim tools nlohmann_json::nlohmann_json)
+
 ##################calibration################
 add_executable(capture calibration/capture.cpp)
 add_executable(calibrate_camera calibration/calibrate_camera.cpp)
