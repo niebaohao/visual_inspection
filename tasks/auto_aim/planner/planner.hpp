@@ -54,7 +54,6 @@ private:
   void setup_pitch_solver(const std::string & config_path);
 
   Eigen::Matrix<double, 2, 1> aim(const Target &target, double bullet_speed);
-  Eigen::Vector4d aim_with_vel(const Target &target, double bullet_speed);
   Trajectory get_trajectory(Target & target, double yaw0, double bullet_speed);
 };
 

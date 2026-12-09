@@ -30,9 +30,10 @@ max_armor_ratio: 5
 max_side_ratio: 1.5
 max_rectangular_error: 25
 
-min_detect_count: 5
-max_temp_lost_count: 15
+min_detect_count: 3
+max_temp_lost_count: 20
 outpost_max_temp_lost_count: 75
+max_track_dt: 0.45
 
 yaw_offset: 0                # 度。仿真没有机械偏角
 pitch_offset: 0              # 度
@@ -58,7 +59,7 @@ R_gimbal2imubody: [1, 0, 0, 0, 1, 0, 0, 0, 1]
 R_camera2gimbal: [0, 0, 1, -1, 0, 0, 0, -1, 0]
 t_camera2gimbal: [0.08, 0, 0.04]
 
-fire_thresh: 0.0035
+fire_thresh: 0.015
 max_yaw_acc: 50
 Q_yaw: [9e6, 0]
 R_yaw: [1]
@@ -70,4 +71,4 @@ R_pitch: [1]
 sim:
   channel: "default"
   send_period_ms: 20
-  max_observation_age: 0.2
+  max_observation_age: 0.5

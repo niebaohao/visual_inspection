@@ -1,19 +1,14 @@
 // sim_mpc: 用 rm_aim_sim 的帧/状态驱动 JNU_vision 的 auto_aim 流水线。
-// 只做 detect + 瞄准 + 射击；不接相机、电控、CAN、串口、ROS。
-// Linux only：仿真共享内存 IPC 仅支持 Linux 同机同用户。
-//
-// 用法：
-//   ./build_sim/sim_mpc configs/sim.yaml [--channel=default] [--no-fire]
-//                                       [--max-obs-age=0.2] [--send-period-ms=20]
-//                                       [--duration=0]
-// Ctrl+C 退出；退出前会发 control=false / fire=false。
+// 支持从仿真 UI 实时控制瞄准开关 (jnu_aim)、发射模式 (off/auto/force)、手动点射与开火角度门限，并回传实时遥测。
 
 #include <yaml-cpp/yaml.h>
 
 #include <Eigen/Geometry>
 #include <opencv2/highgui.hpp>
 #include <opencv2/imgproc.hpp>
+
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -23,6 +18,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -39,8 +35,8 @@ namespace
 {
 using Clock = std::chrono::steady_clock;
 using Json = nlohmann::json;
+constexpr double kPi = 3.14159265358979323846;
 
-// 仿真时间 -> steady_clock 合成时间点；只用于相对 dt（Tracker/Target 都只做差值）。
 struct SimClock
 {
   Clock::time_point base{};
@@ -77,7 +73,7 @@ int main(int argc, char ** argv)
     std::string channel = "default";
     bool auto_fire = true;
     bool debug_draw = false;
-    double max_obs_age = 0.2;
+    double max_obs_age = 0.5;
     int send_period_ms = 20;
     double duration = 0.0;
 
@@ -85,8 +81,7 @@ int main(int argc, char ** argv)
       const std::string arg = argv[i];
       if (arg == "--help" || arg == "-h") {
         std::cout << "sim_mpc <config.yaml> [--channel=default] [--no-fire]\n"
-                     "        [--max-obs-age=0.2] [--send-period-ms=20] [--duration=0] [--debug-draw]\n"
-                     "Ctrl+C to stop. Angles are world absolute; pitch down is positive.\n";
+                     "        [--max-obs-age=0.5] [--send-period-ms=20] [--duration=0] [--debug-draw]\n";
         return 0;
       }
       if (arg == "--no-fire") {
@@ -123,27 +118,59 @@ int main(int argc, char ** argv)
       throw std::runtime_error("--send-period-ms must be in [5, 200]");
 
     const auto yaml = YAML::LoadFile(config_path);
-    if (yaml["auto_fire"]) auto_fire = yaml["auto_fire"].as<bool>();
+    if (yaml["auto_fire"]) {
+      // CLI --no-fire overrides config true
+      if (auto_fire) auto_fire = yaml["auto_fire"].as<bool>();
+    }
     if (yaml["sim"]) {
       const auto & sim = yaml["sim"];
-      if (sim["channel"]) channel = sim["channel"].as<std::string>();
+      if (sim["channel"] && channel == "default") channel = sim["channel"].as<std::string>();
       if (sim["max_observation_age"]) max_obs_age = sim["max_observation_age"].as<double>();
       if (sim["send_period_ms"]) send_period_ms = sim["send_period_ms"].as<int>();
     }
-    if (!(max_obs_age > 0.0 && max_obs_age <= 1.0))
-      throw std::runtime_error("max_observation_age must be in (0, 1]");
+    if (!(max_obs_age > 0.0 && max_obs_age <= 2.0))
+      throw std::runtime_error("max_observation_age must be in (0, 2]");
 
     tools::logger()->info(
-      "[sim_mpc] config={} channel={} auto_fire={} max_obs_age={:.2f}s send_period={}ms",
-      config_path, channel, auto_fire, max_obs_age, send_period_ms);
+      "[sim_mpc] connecting channel={} config={} auto_fire={} max_obs_age={:.2f}s",
+      channel, config_path, auto_fire, max_obs_age);
 
-    auto_aim::YOLO yolo(config_path, false);
-    auto_aim::Solver solver(config_path);
-    auto_aim::Planner planner(config_path);
-    auto tracker = std::make_unique<auto_aim::Tracker>(config_path, solver, true);
+    // 先连接 IPC 并在加载/构建 TensorRT 引擎期间回传心跳，避免仿真 UI 显示“未响应”
     sim::LocalSimClient client(channel);
-    tools::Exiter exiter;
+    std::atomic<bool> loading{true};
+    std::thread warmup([&]() {
+      while (loading.load()) {
+        try {
+          client.poll_state();
+          if (client.fresh()) {
+            client.send(
+              false, false, 0, 0, 0, 0, 0, 0,
+              Json{{"status", "loading_engine"}, {"fps", 0.0}, {"frames", 0}, {"detections", 0}});
+          }
+        } catch (...) {
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      }
+    });
 
+    std::unique_ptr<auto_aim::YOLO> yolo;
+    std::unique_ptr<auto_aim::Solver> solver;
+    std::unique_ptr<auto_aim::Planner> planner;
+    std::unique_ptr<auto_aim::Tracker> tracker;
+    try {
+      yolo = std::make_unique<auto_aim::YOLO>(config_path, false);
+      solver = std::make_unique<auto_aim::Solver>(config_path);
+      planner = std::make_unique<auto_aim::Planner>(config_path);
+      tracker = std::make_unique<auto_aim::Tracker>(config_path, *solver, true);
+    } catch (...) {
+      loading.store(false);
+      if (warmup.joinable()) warmup.join();
+      throw;
+    }
+    loading.store(false);
+    if (warmup.joinable()) warmup.join();
+
+    tools::Exiter exiter;
     SimClock sim_clock;
     std::string publisher_id;
     std::string session_id;
@@ -154,6 +181,10 @@ int main(int argc, char ** argv)
     uint64_t frames = 0;
     uint64_t detections = 0;
     uint64_t commands = 0;
+    uint64_t last_det_count = 0;
+    uint64_t fps_frames = 0;
+    double current_fps = 0.0;
+    auto fps_tick = Clock::now();
     auto begin = Clock::now();
     auto next_send = begin;
     auto next_report = begin + std::chrono::seconds(1);
@@ -162,22 +193,31 @@ int main(int argc, char ** argv)
       if (duration > 0.0 && std::chrono::duration<double>(Clock::now() - begin).count() > duration)
         break;
 
-      bool new_state = client.poll_state();
+      const bool new_state = client.poll_state();
       const bool fresh = client.fresh();
-      const bool paused = !fresh || client.state().value("paused", true);
-      const bool enabled =
-        fresh && client.state().contains("ipc") && client.state()["ipc"].value("enabled", false);
+      const auto & st = client.state();
+      const bool paused = !fresh || st.value("paused", true);
+      const Json ipc_obj = (fresh && st.contains("ipc") && st["ipc"].is_object())
+                             ? st["ipc"]
+                             : Json::object();
+      const bool enabled = fresh && ipc_obj.value("enabled", false);
       const bool alive =
-        fresh && client.state().contains("health") && client.state()["health"].value("alive", false);
+        fresh && st.contains("health") && st["health"].value("alive", false);
+
+      // 读取仿真 UI 下发的实时瞄准/发射控制指令
+      const bool aim_enabled = ipc_obj.value("jnu_aim", true);
+      const std::string default_mode = auto_fire ? "auto" : "off";
+      const std::string fire_mode = ipc_obj.value("jnu_fire_mode", default_mode);
+      const bool manual_fire = ipc_obj.value("jnu_manual_fire", false);
+      const double fire_gate_deg = ipc_obj.value("jnu_fire_gate_deg", 1.5);
 
       if (new_state) {
-        const auto & state = client.state();
-        const auto next_publisher = state.value("publisher_id", std::string{});
-        const auto next_session = state.value("session_id", std::string{});
+        const auto next_publisher = st.value("publisher_id", std::string{});
+        const auto next_session = st.value("session_id", std::string{});
         if (next_publisher != publisher_id || next_session != session_id) {
           publisher_id = next_publisher;
           session_id = next_session;
-          tracker = std::make_unique<auto_aim::Tracker>(config_path, solver, true);
+          tracker = std::make_unique<auto_aim::Tracker>(config_path, *solver, true);
           sim_clock.initialized = false;
           has_target = false;
           last_obs_sim = -1e9;
@@ -189,28 +229,41 @@ int main(int argc, char ** argv)
         has_target = false;
       }
 
-      // 取图 + 检测 + 跟踪。一次只挂一个请求。
+      // 流水线取图 + 检测 + 跟踪（取到当前帧后立即请求下一帧，使渲染回读与 GPU 推理并行）
       if (!paused && enabled && alive && fresh) {
         client.request_frame();
         sim::SimImage sample;
         if (client.try_frame(sample)) {
+          client.request_frame();
           ++frames;
+          ++fps_frames;
+          const auto now_tp = Clock::now();
+          const double fps_dt = std::chrono::duration<double>(now_tp - fps_tick).count();
+          if (fps_dt >= 0.5) {
+            current_fps = static_cast<double>(fps_frames) / fps_dt;
+            fps_frames = 0;
+            fps_tick = now_tp;
+          }
+
           const double sim_time = sample.metadata.at("sim_time").get<double>();
-          if (!sim_clock.initialized) sim_clock.rebase(sim_time);
+          if (!sim_clock.initialized || sim_time < sim_clock.base_sim) {
+            sim_clock.rebase(sim_time);
+          }
           const auto t_obs = sim_clock.at(sim_time);
 
           const auto & gimbal = sample.metadata.at("gimbal");
           const auto & quaternion = gimbal.at("quaternion_wxyz").get<std::vector<double>>();
-          if (quaternion.size() != 4)
-            throw std::runtime_error("gimbal.quaternion_wxyz must have 4 elements");
-          solver.set_R_gimbal2world(
-            Eigen::Quaterniond(quaternion[0], quaternion[1], quaternion[2], quaternion[3]));
+          if (quaternion.size() == 4) {
+            solver->set_R_gimbal2world(
+              Eigen::Quaterniond(quaternion[0], quaternion[1], quaternion[2], quaternion[3]));
+          }
 
           tracker->set_enemy_color(
             team_to_color(sample.metadata) == "red" ? auto_aim::Color::red : auto_aim::Color::blue);
 
-          auto armors = yolo.detect(sample.bgr);
-          detections += armors.size();
+          auto armors = yolo->detect(sample.bgr);
+          last_det_count = armors.size();
+          detections += last_det_count;
 
           if (debug_draw) {
             for (const auto & armor : armors)
@@ -226,73 +279,112 @@ int main(int argc, char ** argv)
             last_target = targets.front();
             has_target = true;
             last_obs_sim = sim_time;
-          } else if (sim_time - last_obs_sim > max_obs_age) {
+          } else if (tracker->state() == "lost" || sim_time - last_obs_sim > max_obs_age) {
             has_target = false;
           }
         }
       }
 
-      // 周期下发：不依赖新帧，保证 >=10 Hz，远高于 250 ms 看门狗。
+      // 20 ms 周期控制与遥测回传
       if (Clock::now() >= next_send) {
         next_send = Clock::now() + std::chrono::milliseconds(send_period_ms);
 
         const bool state_ok =
-          client.fresh() && client.state().contains("ipc") &&
-          client.state()["ipc"].value("enabled", false) &&
-          !client.state().value("paused", true) &&
-          client.state().contains("health") && client.state()["health"].value("alive", false) &&
-          sim_clock.initialized;
+          fresh && enabled && !paused && alive && sim_clock.initialized;
+
+        bool do_control = false;
+        bool do_fire = false;
+        bool plan_fire = false;
+        double cmd_yaw = 0.0, cmd_pitch = 0.0;
+        double cmd_yaw_vel = 0.0, cmd_pitch_vel = 0.0;
+        double cmd_yaw_acc = 0.0, cmd_pitch_acc = 0.0;
+        double err_deg = 999.0;
 
         if (state_ok && has_target) {
-          const double sim_now = client.state().at("sim_time").get<double>();
+          const double sim_now = st.value("sim_time", last_obs_sim);
           if (sim_now - last_obs_sim <= max_obs_age) {
-            auto target = last_target;  // 拷贝：predict/plan 会改变内部时间戳
+            auto target = last_target;
             target.predict(sim_clock.at(sim_now));
-            const double bullet_speed = client.state().at("weapon").value("speed", 23.0);
+            const double bullet_speed =
+              st.contains("weapon") ? st["weapon"].value("speed", 23.0) : 23.0;
             try {
-              const auto plan = planner.plan(target, bullet_speed);
-              const bool fire = auto_fire && plan.control && plan.fire;
-              client.send(
-                plan.control, fire, plan.yaw, plan.pitch, plan.yaw_vel, plan.pitch_vel,
-                plan.yaw_acc, plan.pitch_acc);
-              ++commands;
+              const auto plan = planner->plan(target, bullet_speed);
+              plan_fire = plan.fire;
+              if (plan.control) {
+                cmd_yaw = plan.yaw;
+                cmd_pitch = plan.pitch;
+                cmd_yaw_vel = plan.yaw_vel;
+                cmd_pitch_vel = plan.pitch_vel;
+                cmd_yaw_acc = plan.yaw_acc;
+                cmd_pitch_acc = plan.pitch_acc;
+
+                const double g_yaw = st.contains("gimbal") ? st["gimbal"].value("yaw", 0.0) : 0.0;
+                const double g_pitch =
+                  st.contains("gimbal") ? st["gimbal"].value("pitch", 0.0) : 0.0;
+                const double dyaw = std::remainder(plan.yaw - g_yaw, 2.0 * kPi);
+                const double dpitch = plan.pitch - g_pitch;
+                const double err_rad = std::hypot(dyaw, dpitch);
+                err_deg = err_rad * 180.0 / kPi;
+
+                do_control = aim_enabled;
+                if (do_control) {
+                  if (manual_fire || fire_mode == "force") {
+                    do_fire = true;
+                  } else if (fire_mode == "auto") {
+                    const auto t_state = tracker->state();
+                    const bool tracked = (t_state == "tracking" || t_state == "temp_lost");
+                    const double gate_rad = std::max(0.1, fire_gate_deg) * (kPi / 180.0);
+                    do_fire = tracked && (err_rad <= gate_rad || (plan.fire && err_rad <= gate_rad * 1.5));
+                  }
+                }
+              }
             } catch (const std::exception & error) {
               tools::logger()->warn("[sim_mpc] plan failed: {}", error.what());
-              client.send(false, false, 0, 0);
             }
           } else {
-            client.send(false, false, 0, 0);
+            has_target = false;
           }
-        } else {
-          client.send(false, false, 0, 0);
         }
+
+        Json telemetry{
+          {"status", tracker->state()},
+          {"fps", current_fps},
+          {"frames", frames},
+          {"detections", detections},
+          {"last_det", last_det_count},
+          {"has_target", has_target},
+          {"aim_enabled", aim_enabled},
+          {"fire_mode", fire_mode},
+          {"control", do_control},
+          {"fire", do_fire},
+          {"plan_fire", plan_fire},
+          {"err_deg", err_deg}};
+
+        client.send(
+          do_control, do_fire, cmd_yaw, cmd_pitch, cmd_yaw_vel, cmd_pitch_vel,
+          cmd_yaw_acc, cmd_pitch_acc, telemetry);
+        if (do_control) ++commands;
       }
 
       if (Clock::now() >= next_report) {
         next_report = Clock::now() + std::chrono::seconds(1);
         Json report{{"type", "sim_mpc"},
+                    {"fps", current_fps},
                     {"frames", frames},
                     {"detections", detections},
                     {"commands", commands},
                     {"has_target", has_target},
                     {"tracker", tracker->state()},
+                    {"aim", aim_enabled},
+                    {"fire_mode", fire_mode},
                     {"session", session_id}};
-        if (client.fresh()) {
-          const auto & state = client.state();
-          report["sim_time"] = state.value("sim_time", 0.0);
-          report["paused"] = state.value("paused", true);
-          if (state.contains("stats")) {
-            report["stats"] = state["stats"];
-          }
-          if (state.contains("gimbal")) {
-            report["gimbal"] = {{"yaw", state["gimbal"].value("yaw", 0.0)},
-                                {"pitch", state["gimbal"].value("pitch", 0.0)}};
-          }
+        if (fresh && st.contains("stats")) {
+          report["stats"] = st["stats"];
         }
         std::cout << report.dump() << std::endl;
       }
 
-      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
 
     client.send(false, false, 0, 0);

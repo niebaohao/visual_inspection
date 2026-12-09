@@ -82,6 +82,9 @@ public:
 
   void set_nis_soft_gate_config(const tools::NisSoftGateConfig & config);
 
+  /// 设置变速小陀螺的正余弦周期 (s)，用于 11 维 EKF 内的角速度/角加速度递推
+  void set_spin_period(double period) { if (period > 0.2) spin_period_ = period; }
+
   /**
    * @brief 获取目标的多个装甲板在世界坐标系下空间位置的三维预期估计信息
    * @return 每个装甲板的 (X, Y, Z, yaw) 包含在 Vector4d 组成的数组中
@@ -125,6 +128,10 @@ private:
 
   tools::ExtendedKalmanFilter ekf_;       ///< 核心卡尔曼滤波器实例
   std::chrono::steady_clock::time_point t_; ///< 内部记录的最近一次处理的时间戳用于算dt
+
+  double spin_period_ = 2.5;  ///< 变速小陀螺正余弦周期(s)，默认 2.5s
+  double alpha_ = 0.0;        ///< 瞬时自旋角加速度 (rad/s^2)
+  double w0_ = 0.0;           ///< 单向旋转基准中心角速度 (rad/s)
 
   /**
    * @brief 传统目标的专用观测更新步骤，使用装甲板极坐标 (yaw, pitch, distance, angle) 来做观测反馈

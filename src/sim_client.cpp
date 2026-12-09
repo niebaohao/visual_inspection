@@ -1,8 +1,3 @@
-// 基于 rm_aim_sim/examples/cpp/sim_client_demo.cpp（MIT License）改写：
-// - 增加 fire 参数
-// - 抽出头文件供 sim_mpc 使用
-// 仅支持 Linux 同机、同用户。
-
 #include "sim_client.hpp"
 
 #include <opencv2/imgproc.hpp>
@@ -17,18 +12,24 @@
 #include <cmath>
 #include <regex>
 #include <stdexcept>
+#include <thread>
 
 namespace sim
 {
-LocalSimClient::LocalSimClient(const std::string & channel)
+LocalSimClient::LocalSimClient(const std::string & channel, double wait_timeout_sec)
 {
   if (!std::regex_match(channel, std::regex("[A-Za-z0-9_-]{1,80}")))
-    throw std::runtime_error("Invalid channel");
+    throw std::runtime_error("Invalid channel: " + channel);
 
   const auto path = "/dev/shm/rm_aim_sim_" + channel;
-  directory_ = ::open(path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
-  if (directory_ < 0)
-    throw std::runtime_error("Start the simulator first; cannot open " + path);
+  const auto deadline = Clock::now() + std::chrono::duration<double>(wait_timeout_sec);
+  while (true) {
+    directory_ = ::open(path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    if (directory_ >= 0) break;
+    if (Clock::now() >= deadline)
+      throw std::runtime_error("Start the simulator first; cannot open " + path);
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  }
 
   struct stat info{};
   if (
@@ -61,11 +62,13 @@ bool LocalSimClient::poll_state()
   auto value = read_json("state.json");
   if (value.value("protocol", "") != "rm_aim_sim/2" || value.value("type", "") != "state")
     return false;
+  if (!value.contains("wall_unix_sec") || !value.contains("publisher_id") || !value.contains("publication"))
+    return false;
 
   const double wall =
     std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
   const double age = wall - value.at("wall_unix_sec").get<double>();
-  if (!std::isfinite(age) || age < -0.1 || age > 0.25) return false;
+  if (!std::isfinite(age) || age < -0.5 || age > 0.8) return false;
 
   if (
     !state_.empty() && value.at("publisher_id") == state_.at("publisher_id") &&
@@ -80,45 +83,58 @@ bool LocalSimClient::poll_state()
 
 bool LocalSimClient::fresh() const
 {
-  return !state_.empty() && Clock::now() - last_state_ <= std::chrono::milliseconds(200);
+  return !state_.empty() && Clock::now() - last_state_ <= std::chrono::milliseconds(600);
 }
 
 void LocalSimClient::send(
   bool control, bool fire, double yaw, double pitch, double yaw_vel, double pitch_vel,
-  double yaw_acc, double pitch_acc)
+  double yaw_acc, double pitch_acc, const Json & telemetry)
 {
   if (state_.empty()) return;
 
-  for (double number : {yaw, pitch, yaw_vel, pitch_vel, yaw_acc, pitch_acc})
-    if (!std::isfinite(number) || std::abs(number) > 1000)
-      throw std::runtime_error("Command contains invalid angle/feedforward");
+  for (double number : {yaw, pitch, yaw_vel, pitch_vel, yaw_acc, pitch_acc}) {
+    if (!std::isfinite(number) || std::abs(number) > 1000.0) {
+      control = false;
+      fire = false;
+      yaw = 0.0;
+      pitch = 0.0;
+      yaw_vel = 0.0;
+      pitch_vel = 0.0;
+      yaw_acc = 0.0;
+      pitch_acc = 0.0;
+      break;
+    }
+  }
 
   if (sequence_session_ != state_.at("session_id")) {
     sequence_session_ = state_.at("session_id").get<std::string>();
     sequence_ = 0;
   }
   sequence_ = std::max(sequence_, state_.at("ipc").at("last_seq").get<int64_t>() + 1);
-  if (sequence_ > 9007199254740991LL) throw std::runtime_error("Sequence exhausted");
+  if (sequence_ > 9007199254740991LL) sequence_ = 0;
 
   control = control && fresh() && !state_.at("paused").get<bool>() &&
             state_.at("ipc").at("enabled").get<bool>();
   fire = fire && control;
 
-  write_json(
-    "command.json",
-    {{"protocol", "rm_aim_sim/2"},
-     {"type", "command"},
-     {"publisher_id", state_.at("publisher_id")},
-     {"session_id", state_.at("session_id")},
-     {"seq", sequence_++},
-     {"control", control},
-     {"fire", fire},
-     {"yaw", yaw},
-     {"pitch", pitch},
-     {"yaw_vel", yaw_vel},
-     {"pitch_vel", pitch_vel},
-     {"yaw_acc", yaw_acc},
-     {"pitch_acc", pitch_acc}});
+  Json packet = {
+    {"protocol", "rm_aim_sim/2"},
+    {"type", "command"},
+    {"publisher_id", state_.at("publisher_id")},
+    {"session_id", state_.at("session_id")},
+    {"seq", sequence_++},
+    {"control", control},
+    {"fire", fire},
+    {"yaw", yaw},
+    {"pitch", pitch},
+    {"yaw_vel", yaw_vel},
+    {"pitch_vel", pitch_vel},
+    {"yaw_acc", yaw_acc},
+    {"pitch_acc", pitch_acc}};
+  if (!telemetry.empty()) {
+    packet["telemetry"] = telemetry;
+  }
+  write_json("command.json", packet);
 }
 
 void LocalSimClient::request_frame()
@@ -134,8 +150,10 @@ bool LocalSimClient::try_frame(SimImage & result)
 {
   if (request_.empty()) return false;
 
-  if (Clock::now() - requested_ > std::chrono::seconds(5))
-    throw std::runtime_error("Frame timeout: start the simulator in graphical mode");
+  if (Clock::now() - requested_ > std::chrono::seconds(2)) {
+    request_.clear();
+    return false;
+  }
 
   auto frame = read_json("frame.json");
   if (frame.value("request_id", "") != request_) return false;
@@ -148,7 +166,7 @@ bool LocalSimClient::try_frame(SimImage & result)
   }
 
   const double age = state_.at("sim_time").get<double>() - frame.at("sim_time").get<double>();
-  if (!std::isfinite(age) || age > 0.2 || age < -0.1) {
+  if (!std::isfinite(age) || age > 0.6 || age < -0.2) {
     request_.clear();
     return false;
   }
@@ -161,35 +179,44 @@ bool LocalSimClient::try_frame(SimImage & result)
 
   if (
     !channels || width < 160 || width > 3840 || height < 120 || height > 2160 ||
-    frame.at("frame_file") != filename)
-    throw std::runtime_error("Invalid frame layout");
+    frame.value("frame_file", "") != filename) {
+    request_.clear();
+    return false;
+  }
 
   const size_t bytes = size_t(width) * height * channels;
-  if (frame.at("image_bytes").get<size_t>() != bytes)
-    throw std::runtime_error("Invalid image_bytes");
+  if (frame.value("image_bytes", size_t(0)) != bytes) {
+    request_.clear();
+    return false;
+  }
 
   int fd = ::openat(directory_, filename.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-  if (fd < 0) throw std::runtime_error("Frame disappeared; reconnect after server restart");
+  if (fd < 0) {
+    request_.clear();
+    return false;
+  }
 
   struct stat info{};
   cv::Mat rgb;
-  try {
-    if (
-      ::fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) ||
-      info.st_size != static_cast<off_t>(bytes))
-      throw std::runtime_error("Frame file size/type mismatch");
-    rgb.create(height, width, CV_MAKETYPE(CV_8U, channels));
-    read_all(fd, rgb.data, bytes);
-  } catch (...) {
+  if (
+    ::fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) ||
+    info.st_size != static_cast<off_t>(bytes)) {
     ::close(fd);
-    throw;
+    request_.clear();
+    return false;
   }
+  rgb.create(height, width, CV_MAKETYPE(CV_8U, channels));
+  const bool ok = read_all(fd, rgb.data, bytes);
   ::close(fd);
+  if (!ok) {
+    request_.clear();
+    return false;
+  }
 
   cv::cvtColor(rgb, result.bgr, channels == 3 ? cv::COLOR_RGB2BGR : cv::COLOR_RGBA2BGR);
   result.metadata = std::move(frame);
   result.received = Clock::now();
-  request_.clear();  // 先拥有独立 BGR 存储，下一次请求才确认上一帧已消费
+  request_.clear();
   return true;
 }
 
@@ -203,16 +230,17 @@ Json LocalSimClient::context(const Json & packet)
      camera.at("t_camera2gimbal")});
 }
 
-void LocalSimClient::read_all(int fd, void * output, size_t bytes)
+bool LocalSimClient::read_all(int fd, void * output, size_t bytes)
 {
   auto data = static_cast<char *>(output);
   while (bytes) {
     const auto count = ::read(fd, data, bytes);
     if (count < 0 && errno == EINTR) continue;
-    if (count <= 0) throw std::runtime_error("Incomplete file read");
+    if (count <= 0) return false;
     data += count;
     bytes -= count;
   }
+  return true;
 }
 
 Json LocalSimClient::read_json(const char * filename) const
@@ -221,19 +249,17 @@ Json LocalSimClient::read_json(const char * filename) const
   if (fd < 0) return Json::object();
 
   struct stat info{};
-  std::string data;
-  try {
-    if (
-      ::fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) || info.st_size <= 0 ||
-      info.st_size > 65536)
-      throw std::runtime_error("Invalid JSON file size/type");
-    data.resize(info.st_size);
-    read_all(fd, data.data(), data.size());
-  } catch (...) {
+  if (
+    ::fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) || info.st_size <= 0 ||
+    info.st_size > 1048576) {
     ::close(fd);
-    throw;
+    return Json::object();
   }
+
+  std::string data(static_cast<size_t>(info.st_size), '\0');
+  const bool ok = read_all(fd, data.data(), data.size());
   ::close(fd);
+  if (!ok) return Json::object();
 
   auto value = Json::parse(data, nullptr, false);
   return value.is_object() ? value : Json::object();
@@ -244,26 +270,28 @@ void LocalSimClient::write_json(const char * filename, const Json & value) const
   const std::string temporary = std::string(filename) + ".client.tmp";
   int fd = ::openat(
     directory_, temporary.c_str(), O_CREAT | O_TRUNC | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0600);
-  if (fd < 0) throw std::runtime_error("Cannot create command/request temporary file");
+  if (fd < 0) return;
 
-  try {
-    const auto data = value.dump();
-    size_t written = 0;
-    while (written < data.size()) {
-      const auto count = ::write(fd, data.data() + written, data.size() - written);
-      if (count < 0 && errno == EINTR) continue;
-      if (count <= 0) throw std::runtime_error("Incomplete file write");
-      written += count;
+  const auto data = value.dump();
+  size_t written = 0;
+  bool ok = true;
+  while (written < data.size()) {
+    const auto count = ::write(fd, data.data() + written, data.size() - written);
+    if (count < 0 && errno == EINTR) continue;
+    if (count <= 0) {
+      ok = false;
+      break;
     }
-  } catch (...) {
-    ::close(fd);
-    ::unlinkat(directory_, temporary.c_str(), 0);
-    throw;
+    written += count;
   }
   ::close(fd);
-
-  if (::renameat(directory_, temporary.c_str(), directory_, filename) != 0)
-    throw std::runtime_error("Cannot atomically publish command/request");
+  if (!ok) {
+    ::unlinkat(directory_, temporary.c_str(), 0);
+    return;
+  }
+  if (::renameat(directory_, temporary.c_str(), directory_, filename) != 0) {
+    ::unlinkat(directory_, temporary.c_str(), 0);
+  }
 }
 
 }  // namespace sim

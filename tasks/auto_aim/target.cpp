@@ -277,6 +277,7 @@ Target::Target(
 
 Target::Target(double x, double vyaw, double radius, double h) : armor_num_(4)
 {
+  w0_ = vyaw;
   Eigen::VectorXd x0{{x, 0, 0, 0, 0, 0, 0, vyaw, radius, 0, h}};
   Eigen::VectorXd P0_dig{{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}};
   Eigen::MatrixXd P0 = P0_dig.asDiagonal();
@@ -303,6 +304,25 @@ void Target::predict(std::chrono::steady_clock::time_point t)
  */
 void Target::predict(double dt)
 {
+  const bool use_harmonic = (name != ArmorName::outpost) && (spin_period_ > 0.2);
+  const double k = use_harmonic ? (2.0 * CV_PI / spin_period_) : 0.0;
+  const double phi = k * dt;
+  const double phi2 = phi * phi;
+
+  double s1, c2, c, ks;
+  if (std::abs(phi) < 1e-4) {
+    s1 = dt * (1.0 - phi2 / 6.0);
+    c2 = 0.5 * dt * dt * (1.0 - phi2 / 12.0);
+    c  = 1.0 - 0.5 * phi2;
+    ks = k * k * s1;
+  } else {
+    c  = std::cos(phi);
+    const double s = std::sin(phi);
+    s1 = s / k;
+    c2 = (1.0 - c) / (k * k);
+    ks = k * s;
+  }
+
   // clang-format off
   Eigen::MatrixXd F{
     {1, dt,  0,  0,  0,  0,  0,  0,  0,  0,  0},
@@ -311,8 +331,8 @@ void Target::predict(double dt)
     {0,  0,  0,  1,  0,  0,  0,  0,  0,  0,  0},
     {0,  0,  0,  0,  1, dt,  0,  0,  0,  0,  0},
     {0,  0,  0,  0,  0,  1,  0,  0,  0,  0,  0},
-    {0,  0,  0,  0,  0,  0,  1, dt,  0,  0,  0},
-    {0,  0,  0,  0,  0,  0,  0,  1,  0,  0,  0},
+    {0,  0,  0,  0,  0,  0,  1, s1,  0,  0,  0},
+    {0,  0,  0,  0,  0,  0,  0,  c,  0,  0,  0},
     {0,  0,  0,  0,  0,  0,  0,  0,  1,  0,  0},
     {0,  0,  0,  0,  0,  0,  0,  0,  0,  1,  0},
     {0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  1}
@@ -320,35 +340,43 @@ void Target::predict(double dt)
   // clang-format on
 
   double v1 = 100;
-  double v2 = 200;
-  if (name == ArmorName::outpost)
-  {
+  double v2 = 500;  // 提高角速度通道灵敏度，优先紧跟变速加减速
+  if (name == ArmorName::outpost) {
     v1 = 10;
     v2 = 100;
   }
 
-  const auto a = dt * dt * dt * dt / 4;
-  const auto b = dt * dt * dt / 2;
-  const auto c = dt * dt;
+  const auto t_abs = std::abs(dt);
+  const auto a = t_abs * t_abs * t_abs * t_abs / 4;
+  const auto b = t_abs * t_abs * t_abs / 2;
+  const auto c_q = t_abs * t_abs;
 
   // clang-format off
   Eigen::MatrixXd Q{
-    {a * v1, b * v1,      0,      0,      0,      0,      0,      0, 0, 0, 0},
-    {b * v1, c * v1,      0,      0,      0,      0,      0,      0, 0, 0, 0},
-    {     0,      0, a * v1, b * v1,      0,      0,      0,      0, 0, 0, 0},
-    {     0,      0, b * v1, c * v1,      0,      0,      0,      0, 0, 0, 0},
-    {     0,      0,      0,      0, a * v1, b * v1,      0,      0, 0, 0, 0},
-    {     0,      0,      0,      0, b * v1, c * v1,      0,      0, 0, 0, 0},
-    {     0,      0,      0,      0,      0,      0, a * v2, b * v2, 0, 0, 0},
-    {     0,      0,      0,      0,      0,      0, b * v2, c * v2, 0, 0, 0},
-    {     0,      0,      0,      0,      0,      0,      0,      0, 0, 0, 0},
-    {     0,      0,      0,      0,      0,      0,      0,      0, 0, 0, 0},
-    {     0,      0,      0,      0,      0,      0,      0,      0, 0, 0, 0}
+    {a * v1,  b * v1,      0,       0,      0,       0,      0,       0, 0, 0, 0},
+    {b * v1, c_q * v1,     0,       0,      0,       0,      0,       0, 0, 0, 0},
+    {     0,       0, a * v1,  b * v1,      0,       0,      0,       0, 0, 0, 0},
+    {     0,       0, b * v1, c_q * v1,     0,       0,      0,       0, 0, 0, 0},
+    {     0,       0,      0,       0, a * v1,  b * v1,      0,       0, 0, 0, 0},
+    {     0,       0,      0,       0, b * v1, c_q * v1,     0,       0, 0, 0, 0},
+    {     0,       0,      0,       0,      0,       0, a * v2,  b * v2, 0, 0, 0},
+    {     0,       0,      0,       0,      0,       0, b * v2, c_q * v2,0, 0, 0},
+    {     0,       0,      0,       0,      0,       0,      0,       0, 0, 0, 0},
+    {     0,       0,      0,       0,      0,       0,      0,       0, 0, 0, 0},
+    {     0,       0,      0,       0,      0,       0,      0,       0, 0, 0, 0}
   };
   // clang-format on
 
+  const double w_old = ekf_.x[7];
+  const double a_old = alpha_;
+  const double w0 = w0_;
+
   auto f = [&](const Eigen::VectorXd & x) -> Eigen::VectorXd {
     Eigen::VectorXd x_prior = F * x;
+    if (use_harmonic) {
+      x_prior[6] = x[6] + s1 * x[7] + c2 * a_old + (dt - s1) * w0;
+      x_prior[7] = c * x[7] + s1 * a_old + (1.0 - c) * w0;
+    }
     x_prior[6] = tools::limit_rad(x_prior[6]);
     return x_prior;
   };
@@ -360,6 +388,10 @@ void Target::predict(double dt)
   }
 
   ekf_.predict(F, Q, f);
+
+  if (use_harmonic) {
+    alpha_ = -ks * w_old + c * a_old + ks * w0;
+  }
 }
 
 void Target::update(const Armor & armor)
@@ -648,7 +680,24 @@ void Target::update_ypda(const Armor & armor, int id)
   const Eigen::VectorXd & ypr = armor.ypr_in_world;
   Eigen::VectorXd z{{ypd[0], ypd[1], ypd[2], ypr[0]}};
 
+  const double w_prior = ekf_.x[7];
   ekf_.update(z, H, R, h, z_subtract);
+  const double w_post = ekf_.x[7];
+
+  if (name != ArmorName::outpost && spin_period_ > 0.2) {
+    if (update_count_ <= 8) {
+      // 刚锁定头几帧：快速对齐单向旋转的中心基准转速，避免初值爬升被当成振荡
+      w0_ = w_post;
+      alpha_ = 0.0;
+    } else if (!is_switch_) {
+      // 极点配置谐振观测器增益 (衰减带宽 sigma = 3.5 s^-1，稳态跟踪正余弦零相位滞后)
+      const double k = 2.0 * CV_PI / spin_period_;
+      constexpr double sigma = 3.5;
+      const double dw = w_post - w_prior;
+      alpha_ = std::clamp(alpha_ + sigma * dw, -50.0, 50.0);
+      w0_ += ((sigma * sigma + k * k) / (3.0 * k * k)) * dw;
+    }
+  }
 }
 
 Eigen::VectorXd Target::ekf_x() const { return ekf_.x; }

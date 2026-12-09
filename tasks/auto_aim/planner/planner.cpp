@@ -187,70 +187,6 @@ Eigen::Matrix<double, 2, 1> Planner::aim(const Target & target, double bullet_sp
   return {tools::limit_rad(azim + yaw_offset_), -bullet_traj.pitch - pitch_offset_};
 }
 
-Eigen::Vector4d Planner::aim_with_vel(const Target & target, double bullet_speed)
-{
-  const auto xyza_list = target.armor_xyza_list();
-  const Eigen::VectorXd ekf_x = target.ekf_x();
-
-  Eigen::Vector3d xyz = Eigen::Vector3d::Zero();
-  double angle = 0.0;
-  auto min_dist = 1e10;
-  int best_i = 0;
-
-  for (int i = 0; i < static_cast<int>(xyza_list.size()); ++i)
-  {
-    auto dist = xyza_list[i].head<2>().norm();
-    if (dist < min_dist)
-    {
-      min_dist = dist;
-      xyz = xyza_list[i].head<3>();
-      angle = xyza_list[i][3];
-      best_i = i;
-    }
-  }
-  debug_xyza = Eigen::Vector4d(xyz.x(), xyz.y(), xyz.z(), angle);
-
-  auto azim = std::atan2(xyz.y(), xyz.x());
-  auto bullet_traj = tools::Trajectory(bullet_speed, min_dist, xyz.z());
-  if(bullet_traj.unsolvable) throw std::runtime_error("Unsolvable bullet trajectory!");
-
-  const bool use_l_h = (xyza_list.size() == 4) && (best_i == 1 || best_i == 3);
-  const double r = (target.name == ArmorName::outpost) ? ekf_x[8] : (use_l_h ? ekf_x[8] + ekf_x[9] :ekf_x[8]);
-  const double w = ekf_x[7];
-  const double v_ax = ekf_x[1] + r * w * std::sin(angle);
-  const double v_ay = ekf_x[3] - r * w * std::cos(angle);
-  const double v_az = ekf_x[5];
-
-  const double d_xy_sq = std::max(xyz.x() * xyz.x() + xyz.y() * xyz.y(), 1e-4);
-  const double d_xy = std::sqrt(d_xy_sq);
-  const double d_3d_sq = std::max(d_xy_sq + xyz.z() * xyz.z(), 1e-4);
-
-  const double yaw = tools::limit_rad(azim + yaw_offset_);
-  const double yaw_vel = (xyz.x() * v_ay - xyz.y() * v_ax) / d_xy_sq;
-  const double pitch = -bullet_traj.pitch - pitch_offset_;
-  const double d_dot = (xyz.x() * v_ax + xyz.y() * v_ay) / d_xy;
-  const double pitch_vel = -(d_xy * v_az - xyz.z() * d_dot) / d_3d_sq;
-
-  return {yaw, yaw_vel, pitch, pitch_vel};
-}
-
-Trajectory Planner::get_trajectory(Target & target, double yaw0, double bullet_speed)
-{
-  Trajectory traj;
-
-  target.predict(-DT * (HALF_HORIZON + 1));
-  target.predict(DT);
-
-  for (int i = 0; i < HORIZON; i++)
-  {
-    auto state = aim_with_vel(target, bullet_speed);
-    traj.col(i) << tools::limit_rad(state(0) - yaw0), state(1), state(2), state(3);
-    target.predict(DT);
-  }
-
-  return traj;
-}
-/*
 Trajectory Planner::get_trajectory(Target & target, double yaw0, double bullet_speed)
 {
   Trajectory traj;
@@ -258,7 +194,7 @@ Trajectory Planner::get_trajectory(Target & target, double yaw0, double bullet_s
   target.predict(-DT * (HALF_HORIZON + 1));
   auto yaw_pitch_last = aim(target, bullet_speed);
 
-  target.predict(DT);  // [0] = -HALF_HORIZON * DT -> [HHALF_HORIZON] = 0
+  target.predict(DT);  // [0] = -HALF_HORIZON * DT -> [HALF_HORIZON] = 0
   auto yaw_pitch = aim(target, bullet_speed);
 
   for (int i = 0; i < HORIZON; i++) {
@@ -276,5 +212,4 @@ Trajectory Planner::get_trajectory(Target & target, double yaw0, double bullet_s
 
   return traj;
 }
-*/
 }  // namespace auto_aim

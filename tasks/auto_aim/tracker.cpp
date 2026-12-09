@@ -26,6 +26,12 @@ Tracker::Tracker(
   max_temp_lost_count_ = yaml["max_temp_lost_count"].as<int>();
   outpost_max_temp_lost_count_ = yaml["outpost_max_temp_lost_count"].as<int>();
   normal_temp_lost_count_ = max_temp_lost_count_;
+  if (yaml["max_track_dt"]) {
+    max_track_dt_ = yaml["max_track_dt"].as<double>();
+  }
+  if (yaml["spin_period"]) {
+    spin_period_ = yaml["spin_period"].as<double>();
+  }
 
   const auto gate = yaml["nis_soft_gate"];
   if (use_configured_nis_soft_gate && gate) {
@@ -49,7 +55,7 @@ std::list<Target> Tracker::track(
   auto dt = tools::delta_time(t, last_timestamp_);
   last_timestamp_ = t;
   // 时间间隔过长，说明可能发生了相机离线
-  if (state_ != "lost" && dt > 0.1) {
+  if (state_ != "lost" && dt > max_track_dt_) {
     tools::logger()->warn("[Tracker] Large dt: {:.3f}s", dt);
     state_ = "lost";
   }
@@ -122,7 +128,7 @@ std::tuple<omniperception::DetectionResult, std::list<Target>> Tracker::track(
   last_timestamp_ = t;
 
   // 时间间隔过长，说明可能发生了相机离线
-  if (state_ != "lost" && dt > 0.1) {
+  if (state_ != "lost" && dt > max_track_dt_) {
     tools::logger()->warn("[Tracker] Large dt: {:.3f}s", dt);
     state_ = "lost";
   }
@@ -287,6 +293,7 @@ bool Tracker::set_target(std::list<Armor> & armors, std::chrono::steady_clock::t
   }
 
   target_.set_nis_soft_gate_config(nis_soft_gate_config_);
+  target_.set_spin_period(spin_period_);
   return true;
 }
 
