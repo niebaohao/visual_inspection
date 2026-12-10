@@ -5,7 +5,9 @@ project(sp_vision)
 enable_language(CUDA)
 
 set(CMAKE_CXX_STANDARD 17)
-set(CMAKE_BUILD_TYPE Release)
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type")
+endif()
 message(STATUS "--------------------CMAKE_BUILD_TYPE: ${CMAKE_BUILD_TYPE}--------------------")
 
 find_package(OpenCV REQUIRED)
@@ -14,7 +16,9 @@ find_package(Eigen3 REQUIRED)
 find_package(spdlog REQUIRED)
 find_package(yaml-cpp REQUIRED)
 find_package(nlohmann_json REQUIRED)
-set(OpenVINO_DIR "/opt/intel/openvino_2024.6.0/runtime/cmake/")
+if(NOT OpenVINO_DIR)
+  set(OpenVINO_DIR "/opt/intel/openvino_2024.6.0/runtime/cmake/")
+endif()
 find_package(OpenVINO REQUIRED)
 
 find_library(NVINFER_LIB nvinfer)
@@ -47,6 +51,16 @@ include_directories(${NVINFER_INCLUDE_DIR})
 add_subdirectory(tools)
 add_subdirectory(io)
 add_subdirectory(tasks/auto_aim)
+
+# Configure only the dependencies needed for the simulator adapter.
+if(SIMULATION_ONLY)
+  add_executable(sim_mpc src/sim_mpc.cpp src/sim_client.cpp)
+  target_include_directories(sim_mpc PRIVATE ${PROJECT_SOURCE_DIR}/src)
+  target_link_libraries(sim_mpc ${OpenCV_LIBS} fmt::fmt yaml-cpp
+    auto_aim tools nlohmann_json::nlohmann_json)
+  return()
+endif()
+
 add_subdirectory(tasks/auto_buff)
 add_subdirectory(tasks/omniperception)
 

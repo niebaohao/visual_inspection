@@ -13,3 +13,4 @@ add_library(tools OBJECT
     pid.cpp
     crc.cpp
 )
+target_link_libraries(tools PUBLIC nlohmann_json::nlohmann_json)

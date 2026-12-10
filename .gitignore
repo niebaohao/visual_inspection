@@ -20,3 +20,11 @@ watchdog.sh
 __pycache__/
 *.py[cod]
 tools/serial_waveform_demo.png
+
+# Local simulation outputs
+/build_sim*/
+*.engine
+*.bak
+*.log
+/push_code.bat
+/push_code.ps1
