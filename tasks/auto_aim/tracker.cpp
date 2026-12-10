@@ -410,7 +410,7 @@ bool Tracker::set_target(std::list<Armor> & armors, std::chrono::steady_clock::t
 
 bool Tracker::update_target(std::list<Armor> & armors, std::chrono::steady_clock::time_point t)
 {
-  target_.predict(t);
+  target_.predict_filter(t);
 
   std::vector<Armor> matched_armors;
   matched_armors.reserve(3);

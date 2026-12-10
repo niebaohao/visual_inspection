@@ -14,6 +14,17 @@ namespace auto_aim
 {
 namespace
 {
+// Fast short-horizon spin correction (local quadratic fit of the EKF phase). Starting values.
+constexpr double kFastWindow = 0.15;     // s, fit window -> usable within the 0.2 s budget
+constexpr double kFastMinSpanQuad = 0.06;// s, minimum span before estimating acceleration
+constexpr int kFastMinQuad = 5;          // samples needed for the quadratic term
+constexpr double kFastMinSpanLin = 0.03; // s, minimum span for the omega correction alone
+constexpr double kFastMinDt = 0.002;     // s, closer samples are the same frame
+constexpr double kFastMaxGap = 0.10;     // s, larger gap restarts the window
+constexpr double kFastJump = 0.25;       // rad, phase jump that indicates a re-association
+constexpr double kAccMax = 30.0;         // rad/s^2 physical limit
+constexpr double kFastMaxDw = 3.0;       // rad/s, limit on the EKF lag correction
+constexpr double kFastDecayTau = 0.5;    // s, correction fades beyond the useful horizon
 constexpr int kOutpostSlots = 3;
 constexpr double kOutpostYawSigma = 0.20;
 constexpr double kOutpostPitchSigma = 0.20;
@@ -298,6 +309,13 @@ void Target::set_spin_motion(double period, double mean_speed, double accelerati
   alpha_ = std::clamp(acceleration, -50.0, 50.0);
 }
 
+void Target::predict_filter(std::chrono::steady_clock::time_point t)
+{
+  apply_fast_acc_ = false;
+  predict(t);
+  apply_fast_acc_ = true;
+}
+
 void Target::predict(std::chrono::steady_clock::time_point t)
 {
   const auto dt = tools::delta_time(t, t_);
@@ -391,12 +409,25 @@ void Target::predict(double dt)
   const double a_old = alpha_;
   const double w0 = w0_;
 
+  // Always-on short-horizon correction from the local fit. Only the phase of prediction copies is
+  // shifted: extra omega(tau) = (dw + da*tau) * exp(-|tau|/T), integrated at the midpoint.
+  // da is the fitted acceleration minus what the running model already predicts, so the
+  // periodic (harmonic) model and this correction never count the same acceleration twice.
+  double fast_dtheta = 0.0;
+  if (apply_fast_acc_ && name != ArmorName::outpost && (fast_acc_ != 0.0 || fast_dw_ != 0.0)) {
+    const double da = fast_acc_ - (use_harmonic ? alpha_ : 0.0);
+    const double tm = fast_age_ + 0.5 * dt;
+    fast_dtheta = (fast_dw_ + da * tm) * std::exp(-std::abs(tm) / kFastDecayTau) * dt;
+  }
+  fast_age_ += dt;
+
   auto f = [&](const Eigen::VectorXd & x) -> Eigen::VectorXd {
     Eigen::VectorXd x_prior = F * x;
     if (use_harmonic) {
       x_prior[6] = x[6] + s1 * x[7] + c2 * a_old + (dt - s1) * w0;
       x_prior[7] = c * x[7] + s1 * a_old + (1.0 - c) * w0;
     }
+    x_prior[6] += fast_dtheta;
     x_prior[6] = tools::limit_rad(x_prior[6]);
     return x_prior;
   };
@@ -701,6 +732,71 @@ void Target::update_ypda(const Armor & armor, int id)
   Eigen::VectorXd z{{ypd[0], ypd[1], ypd[2], ypr[0]}};
 
   ekf_.update(z, H, R, h, z_subtract);
+  update_fast_motion();
+}
+
+// Local quadratic fit theta(tau) = a + b*tau + c*tau^2 over the last kFastWindow seconds of the
+// EKF posterior phase. b is the lag-free omega at the newest sample, 2c the angular acceleration.
+void Target::update_fast_motion()
+{
+  fast_age_ = 0.0;
+  const double raw = ekf_.x[6];
+  if (name == ArmorName::outpost || !std::isfinite(raw) || !std::isfinite(ekf_.x[7])) {
+    fast_n_ = 0;
+    fast_acc_ = fast_dw_ = 0.0;
+    return;
+  }
+  const double now = std::chrono::duration<double>(t_.time_since_epoch()).count();
+
+  bool same_frame = false;
+  if (fast_n_ > 0) {
+    const double gap = now - fast_t_[fast_n_ - 1];
+    if (gap < 0.0 || gap > kFastMaxGap) fast_n_ = 0;
+    else if (gap < kFastMinDt) same_frame = true;  // several armors in one image
+  }
+  if (same_frame) --fast_n_;  // replace with the latest posterior of this frame
+
+  double theta = raw;
+  if (fast_n_ > 0) {
+    const double prev = fast_theta_[fast_n_ - 1];
+    theta = prev + tools::limit_rad(raw - prev);
+    if (fast_n_ > 1) {  // reject plate re-association jumps instead of fitting them
+      const double dtp = fast_t_[fast_n_ - 1] - fast_t_[fast_n_ - 2];
+      const double slope = dtp > 0 ? (prev - fast_theta_[fast_n_ - 2]) / dtp : 0.0;
+      if (std::abs(theta - (prev + slope * (now - fast_t_[fast_n_ - 1]))) > kFastJump) fast_n_ = 0;
+    }
+  }
+  if (fast_n_ == 0) theta = raw;
+
+  int first = 0;  // drop samples outside the window or beyond capacity
+  while (first < fast_n_ && (now - fast_t_[first] > kFastWindow || fast_n_ - first >= kFastBuf)) ++first;
+  if (first > 0) {
+    std::move(fast_t_.begin() + first, fast_t_.begin() + fast_n_, fast_t_.begin());
+    std::move(fast_theta_.begin() + first, fast_theta_.begin() + fast_n_, fast_theta_.begin());
+    fast_n_ -= first;
+  }
+  fast_t_[fast_n_] = now;
+  fast_theta_[fast_n_] = theta;
+  ++fast_n_;
+
+  fast_acc_ = fast_dw_ = 0.0;
+  const double span = now - fast_t_[0];
+  if (fast_n_ < 3 || span < kFastMinSpanLin) return;
+  const bool quad = fast_n_ >= kFastMinQuad && span >= kFastMinSpanQuad;
+
+  Eigen::Matrix3d normal = Eigen::Matrix3d::Zero();
+  Eigen::Vector3d rhs = Eigen::Vector3d::Zero();
+  for (int i = 0; i < fast_n_; ++i) {
+    const double tau = fast_t_[i] - now;
+    const Eigen::Vector3d row{1.0, tau, quad ? tau * tau : 0.0};
+    normal.noalias() += row * row.transpose();
+    rhs.noalias() += row * (fast_theta_[i] - theta);
+  }
+  if (!quad) normal(2, 2) = 1.0;  // linear fit: keep the system well-posed, c stays 0
+  const Eigen::Vector3d coef = normal.ldlt().solve(rhs);
+  if (!coef.allFinite()) return;
+  fast_dw_ = std::clamp(coef[1] - ekf_.x[7], -kFastMaxDw, kFastMaxDw);
+  fast_acc_ = quad ? std::clamp(2.0 * coef[2], -kAccMax, kAccMax) : 0.0;
 }
 
 Eigen::VectorXd Target::ekf_x() const { return ekf_.x; }
