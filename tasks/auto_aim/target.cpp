@@ -291,6 +291,13 @@ Target::Target(double x, double vyaw, double radius, double h) : armor_num_(4)
   ekf_ = tools::ExtendedKalmanFilter(x0, P0, x_add);
 }
 
+void Target::set_spin_motion(double period, double mean_speed, double acceleration)
+{
+  spin_period_ = period;
+  w0_ = mean_speed;
+  alpha_ = std::clamp(acceleration, -50.0, 50.0);
+}
+
 void Target::predict(std::chrono::steady_clock::time_point t)
 {
   const auto dt = tools::delta_time(t, t_);
@@ -304,23 +311,36 @@ void Target::predict(std::chrono::steady_clock::time_point t)
  */
 void Target::predict(double dt)
 {
-  const bool use_harmonic = (name != ArmorName::outpost) && (spin_period_ > 0.2);
-  const double k = use_harmonic ? (2.0 * CV_PI / spin_period_) : 0.0;
-  const double phi = k * dt;
-  const double phi2 = phi * phi;
-
-  double s1, c2, c, ks;
-  if (std::abs(phi) < 1e-4) {
-    s1 = dt * (1.0 - phi2 / 6.0);
-    c2 = 0.5 * dt * dt * (1.0 - phi2 / 12.0);
-    c  = 1.0 - 0.5 * phi2;
-    ks = k * k * s1;
-  } else {
-    c  = std::cos(phi);
-    const double s = std::sin(phi);
-    s1 = s / k;
-    c2 = (1.0 - c) / (k * k);
-    ks = k * s;
+  const bool use_harmonic = name != ArmorName::outpost && spin_period_ > 0.2;
+  double s1 = dt, c2 = 0.0, c = 1.0, ks = 0.0;
+  if (use_harmonic) {
+    // MPC repeatedly samples the same dt. Reuse coefficients across Target copies;
+    // each planning thread has its own cache, and constant mode never touches it.
+    struct SpinStep { double dt, period, s1, c2, c, ks; };
+    static thread_local SpinStep cached{std::numeric_limits<double>::quiet_NaN(), 0, 0, 0, 1, 0};
+    if (cached.dt != dt || cached.period != spin_period_) {
+      const double k = 2.0 * CV_PI / spin_period_;
+      const double phi = k * dt;
+      const double phi2 = phi * phi;
+      cached.dt = dt;
+      cached.period = spin_period_;
+      if (std::abs(phi) < 1e-4) {
+        cached.s1 = dt * (1.0 - phi2 / 6.0);
+        cached.c2 = 0.5 * dt * dt * (1.0 - phi2 / 12.0);
+        cached.c = 1.0 - 0.5 * phi2;
+        cached.ks = k * k * cached.s1;
+      } else {
+        cached.c = std::cos(phi);
+        const double s = std::sin(phi);
+        cached.s1 = s / k;
+        cached.c2 = (1.0 - cached.c) / (k * k);
+        cached.ks = k * s;
+      }
+    }
+    s1 = cached.s1;
+    c2 = cached.c2;
+    c = cached.c;
+    ks = cached.ks;
   }
 
   // clang-format off
@@ -340,7 +360,7 @@ void Target::predict(double dt)
   // clang-format on
 
   double v1 = 100;
-  double v2 = 500;  // 提高角速度通道灵敏度，优先紧跟变速加减速
+  double v2 = 200;  // Keep shark's baseline noise while learning the spin model.
   if (name == ArmorName::outpost) {
     v1 = 10;
     v2 = 100;
@@ -680,24 +700,7 @@ void Target::update_ypda(const Armor & armor, int id)
   const Eigen::VectorXd & ypr = armor.ypr_in_world;
   Eigen::VectorXd z{{ypd[0], ypd[1], ypd[2], ypr[0]}};
 
-  const double w_prior = ekf_.x[7];
   ekf_.update(z, H, R, h, z_subtract);
-  const double w_post = ekf_.x[7];
-
-  if (name != ArmorName::outpost && spin_period_ > 0.2) {
-    if (update_count_ <= 8) {
-      // 刚锁定头几帧：快速对齐单向旋转的中心基准转速，避免初值爬升被当成振荡
-      w0_ = w_post;
-      alpha_ = 0.0;
-    } else if (!is_switch_) {
-      // 极点配置谐振观测器增益 (衰减带宽 sigma = 3.5 s^-1，稳态跟踪正余弦零相位滞后)
-      const double k = 2.0 * CV_PI / spin_period_;
-      constexpr double sigma = 3.5;
-      const double dw = w_post - w_prior;
-      alpha_ = std::clamp(alpha_ + sigma * dw, -50.0, 50.0);
-      w0_ += ((sigma * sigma + k * k) / (3.0 * k * k)) * dw;
-    }
-  }
 }
 
 Eigen::VectorXd Target::ekf_x() const { return ekf_.x; }

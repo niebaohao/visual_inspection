@@ -4,6 +4,7 @@
 #include <Eigen/Dense>
 #include <chrono>
 #include <list>
+#include <memory>
 #include <string>
 
 #include "armor.hpp"
@@ -43,7 +44,8 @@ private:
   int outpost_max_temp_lost_count_;
   int normal_temp_lost_count_;
   double max_track_dt_ = 0.1;
-  double spin_period_ = 2.5;
+  struct SpinFit;
+  std::shared_ptr<SpinFit> spin_fit_;  // History stays in Tracker, never copied into MPC targets.
   std::string state_, pre_state_;
   Target target_;
   std::chrono::steady_clock::time_point last_timestamp_;
