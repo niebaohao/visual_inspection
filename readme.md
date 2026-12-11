@@ -2,6 +2,10 @@
 
 本目录包含视觉算法、硬件入口及 `sim_mpc` 仿真适配器。上游为同济大学 SuperPower 战队 25 赛季自瞄开源项目，下文保留其技术说明与实车部署资料。
 
+当前自瞄目标模型采用 **13 维 EKF 解析预测**，新增角加速度与平均角速度状态，滤波和 MPC 使用相同的解析状态转移。实现与测试见 [13 维模型说明](docs/ekf13.md) 和 [仿真回归结果](docs/ekf13_evaluation.md)。
+
+默认 `configs/sim.yaml` 使用已验证的 13 维基础配置；提前周期锁定与保守状态融合通过 `configs/sim_optimized.yaml` 可选启用。候选优化的收益尚不稳定，详见 [优化说明](docs/ekf13_optimization.md) 和 [独立成对验证](docs/ekf13_optimization_evaluation.md)。
+
 ## 本机仿真启动
 
 ```bash

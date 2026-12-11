@@ -2,6 +2,7 @@
 #define AUTO_AIM__TRACKER_HPP
 
 #include <Eigen/Dense>
+#include <array>
 #include <chrono>
 #include <list>
 #include <memory>
@@ -22,6 +23,10 @@ public:
     const std::string & config_path, Solver & solver, bool use_configured_nis_soft_gate = false);
 
   std::string state() const;
+
+  // {period, first lock time, confirmations, residual, relative uncertainty, amplitude, generation}
+  std::array<double, 7> spin_fit_info() const;
+  bool spin_optimization_enabled() const { return spin_optimization_enabled_; }
 
   std::list<Target> track(
     std::list<Armor> & armors, std::chrono::steady_clock::time_point t,
@@ -45,6 +50,9 @@ private:
   int normal_temp_lost_count_;
   double max_track_dt_ = 0.1;
   struct SpinFit;
+  double spin_fusion_weight_ = 1.0;
+  bool spin_optimization_enabled_ = false;
+  unsigned last_fused_generation_ = 0;
   std::shared_ptr<SpinFit> spin_fit_;  // History stays in Tracker, never copied into MPC targets.
   std::string state_, pre_state_;
   Target target_;

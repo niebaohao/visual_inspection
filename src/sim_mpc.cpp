@@ -346,8 +346,14 @@ int main(int argc, char ** argv)
           }
         }
 
+        const auto fit = tracker->spin_fit_info();
         Json telemetry{
           {"status", tracker->state()},
+          {"model", tracker->spin_optimization_enabled() ? "ekf13_opt" : "ekf13_analytic"},
+          {"state_dim", has_target ? static_cast<int>(last_target.ekf_x().size()) : 0},
+          {"fit", {{"period", fit[0]}, {"lock_time", fit[1]},
+                   {"confirmations", fit[2]}, {"residual", fit[3]},
+                   {"uncertainty", fit[4]}, {"amplitude", fit[5]}, {"generation", fit[6]}}},
           {"fps", current_fps},
           {"frames", frames},
           {"detections", detections},

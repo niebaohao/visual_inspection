@@ -2,6 +2,8 @@ cmake_minimum_required(VERSION 3.16.3)
 
 project(sp_vision)
 
+include(CTest)
+
 enable_language(CUDA)
 
 set(CMAKE_CXX_STANDARD 17)
@@ -51,6 +53,13 @@ include_directories(${NVINFER_INCLUDE_DIR})
 add_subdirectory(tools)
 add_subdirectory(io)
 add_subdirectory(tasks/auto_aim)
+
+if(BUILD_TESTING)
+  add_executable(target_analytic_test tests/target_analytic_test.cpp)
+  target_link_libraries(target_analytic_test PRIVATE auto_aim tools ${OpenCV_LIBS}
+    fmt::fmt yaml-cpp)
+  add_test(NAME target_analytic_13d COMMAND target_analytic_test)
+endif()
 
 # Configure only the dependencies needed for the simulator adapter.
 if(SIMULATION_ONLY)

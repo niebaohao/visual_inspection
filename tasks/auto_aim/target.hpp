@@ -83,16 +83,14 @@ public:
 
   void set_nis_soft_gate_config(const tools::NisSoftGateConfig & config);
 
-  // Called by the tracker's observation fit; period=0 keeps constant-rate prediction.
+  // A new fit initializes alpha/mean once; subsequent observations estimate all 13 states.
+  // period=0 keeps constant-rate prediction.
   void set_spin_motion(double period, double mean_speed, double acceleration);
+  // Covariance intersection: the fit and EKF share observations, so do not
+  // treat a repeated fit as an independent sensor measurement.
+  bool fuse_spin_motion(double mean_speed, double acceleration,
+                        const Eigen::Matrix2d & covariance, double prior_weight = 0.95);
   double spin_period() const { return spin_period_; }
-
-  /// Filter-step prediction: identical to predict(t) but never applies the fast short-horizon term.
-  void predict_filter(std::chrono::steady_clock::time_point t);
-  /// Short-window angular acceleration (rad/s^2) from a local quadratic fit of the EKF phase.
-  double fast_acceleration() const { return fast_acc_; }
-  /// Local-fit angular velocity minus EKF angular velocity (rad/s), i.e. the EKF lag correction.
-  double fast_omega_correction() const { return fast_dw_; }
 
   /**
    * @brief 获取目标的多个装甲板在世界坐标系下空间位置的三维预期估计信息
@@ -139,20 +137,6 @@ private:
   std::chrono::steady_clock::time_point t_; ///< 内部记录的最近一次处理的时间戳用于算dt
 
   double spin_period_ = 0.0;  ///< Learned from observations; zero means no reliable periodic fit.
-  double alpha_ = 0.0;        ///< 瞬时自旋角加速度 (rad/s^2)
-  // Fast short-horizon spin correction (prediction copies only; the 11-state EKF is untouched).
-  static constexpr int kFastBuf = 48;
-  std::array<double, kFastBuf> fast_t_{};      ///< sample times (s)
-  std::array<double, kFastBuf> fast_theta_{};  ///< unwrapped EKF posterior phase (rad)
-  int fast_n_ = 0;
-  double fast_acc_ = 0.0;        ///< local-fit angular acceleration (rad/s^2)
-  double fast_dw_ = 0.0;         ///< local-fit omega minus EKF omega (rad/s)
-  double fast_age_ = 0.0;        ///< time since the fit was refreshed (s, signed by predict dt)
-  bool apply_fast_acc_ = true;   ///< false inside the filter's own predict step
-  void update_fast_motion();
-
-  double w0_ = 0.0;           ///< 单向旋转基准中心角速度 (rad/s)
-
   /**
    * @brief 传统目标的专用观测更新步骤，使用装甲板极坐标 (yaw, pitch, distance, angle) 来做观测反馈
    * @param armor 最新观测到的单块最优装甲板对象

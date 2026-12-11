@@ -23,6 +23,7 @@ tools/serial_waveform_demo.png
 
 # Local simulation outputs
 /build_sim*/
+/build_fit*/
 *.engine
 *.bak
 *.log

@@ -1,10 +1,12 @@
 #include "tracker.hpp"
+#include "spin_fitter.hpp"
 
 #include <yaml-cpp/yaml.h>
 
 #include <array>
 #include <cmath>
 #include <tuple>
+#include <stdexcept>
 #include <vector>
 
 #include "tools/logger.hpp"
@@ -12,116 +14,7 @@
 
 namespace auto_aim
 {
-// A small observation-only fit, independent of MPC Target copies. No extra EKF.
-struct Tracker::SpinFit
-{
-  struct Sample { double time, angle; };
-  std::array<Sample, 96> samples{};
-  int count = 0, bad = 0, confirmations = 0;
-  double last_seen = -1, last_fit = -1, phase = 0, pending = 0;
-  double period = 0, reference = 0, origin = 0;
-  Eigen::Vector4d coefficients = Eigen::Vector4d::Zero();
-
-  std::array<double, 3> estimate(double now) const
-  {
-    if (period == 0) return {0, 0, 0};
-    const double k = 2 * CV_PI / period, t = now - reference;
-    return {period, coefficients[1],
-            -k * k * (coefficients[2] * std::sin(k * t) + coefficients[3] * std::cos(k * t))};
-  }
-
-  std::array<double, 3> update(double now, double measured_phase)
-  {
-    if (last_seen >= 0 && (now < last_seen || now - last_seen > 0.3)) *this = SpinFit{};
-    if (now == last_seen) return estimate(now);
-    phase = last_seen < 0 ? measured_phase : phase + tools::limit_rad(measured_phase - phase);
-    last_seen = now;
-    if (period > 0) {
-      const double t = now - reference, k = 2 * CV_PI / period;
-      const double predicted = origin + coefficients[0] + coefficients[1] * t +
-                               coefficients[2] * std::sin(k * t) + coefficients[3] * std::cos(k * t);
-      bad = std::abs(phase - predicted) > 0.15 ? bad + 1 : 0;
-      if (bad >= 3) { period = 0; confirmations = 0; last_fit = -1; bad = 0; }
-    }
-    // At most 20 history samples/s and four frequency searches/s, regardless of camera FPS.
-    if (count > 0 && now - samples[count - 1].time < 0.05) return estimate(now);
-    if (count == static_cast<int>(samples.size())) {
-      std::move(samples.begin() + 1, samples.end(), samples.begin());
-      --count;
-    }
-    samples[count++] = {now, phase};
-    if (count < 16 || (last_fit >= 0 && now - last_fit < 0.25)) return estimate(now);
-    last_fit = now;
-
-    double best_period = 0, best_score = 0.5;
-    Eigen::Vector4d best_coefficients = Eigen::Vector4d::Zero();
-    auto candidate = [&](double trial_period) {
-      if (trial_period < 0.5 || trial_period > 4.0) return;
-      int first = 0;
-      while (first < count - 1 && now - samples[first].time > 1.6 * trial_period) ++first;
-      const int n = count - first, train = n * 3 / 4;
-      if (n < 16 || now - samples[first].time < 1.2 * trial_period) return;
-      const double k = 2 * CV_PI / trial_period;
-      Eigen::Matrix4d normal = Eigen::Matrix4d::Zero();
-      Eigen::Vector4d rhs = Eigen::Vector4d::Zero();
-      // Fit angular position: offset + mean*t + b*sin(k*t) + c*cos(k*t).
-      // Held-out recent observations must improve on a straight line, not just training error.
-      for (int j = 0; j < train; ++j) {
-        const auto & sample = samples[first + j];
-        const double t = sample.time - now;
-        const Eigen::Vector4d row{1, t, std::sin(k * t), std::cos(k * t)};
-        normal.noalias() += row * row.transpose();
-        rhs.noalias() += row * (sample.angle - phase);
-      }
-      Eigen::LDLT<Eigen::Matrix4d> factor(normal);
-      if (factor.info() != Eigen::Success || !factor.isPositive()) return;
-      Eigen::Vector4d fit = factor.solve(rhs);
-      const Eigen::Vector2d line = normal.topLeftCorner<2, 2>().ldlt().solve(rhs.head<2>());
-      if (!fit.allFinite() || !line.allFinite()) return;
-      double harmonic_error = 0, line_error = 0;
-      for (int j = train; j < n; ++j) {
-        const auto & sample = samples[first + j];
-        const double t = sample.time - now, y = sample.angle - phase;
-        const double predicted = fit[0] + fit[1] * t + fit[2] * std::sin(k * t) + fit[3] * std::cos(k * t);
-        harmonic_error += (predicted - y) * (predicted - y);
-        line_error += (line[0] + line[1] * t - y) * (line[0] + line[1] * t - y);
-        const Eigen::Vector4d row{1, t, std::sin(k * t), std::cos(k * t)};
-        normal.noalias() += row * row.transpose();
-        rhs.noalias() += row * y;
-      }
-      if (line_error < 0.0009 * (n - train) || harmonic_error > 0.01 * (n - train)) return;
-      const double score = 1 - harmonic_error / line_error;
-      if (score <= best_score) return;
-      fit = normal.ldlt().solve(rhs);
-      const double amplitude = k * std::hypot(fit[2], fit[3]);
-      if (!fit.allFinite() || amplitude < 0.3 || amplitude > 30 || std::abs(fit[1]) > 50) return;
-      best_period = trial_period;
-      best_score = score;
-      best_coefficients = fit;
-    };
-    for (int i = 0; i < 15; ++i) candidate(0.5 + 0.25 * i);
-    for (double step : {0.125, 0.0625, 0.015625}) {
-      const double center = best_period;
-      if (center > 0) { candidate(center - step); candidate(center + step); }
-    }
-    if (best_period == 0) {
-      // A brief near-linear part of a sine is not evidence that periodic motion stopped.
-      // Keep a recent fit while new observations still agree; the residual guard above
-      // abandons it immediately when motion changes.
-      if (period > 0 && bad == 0 && now - reference < std::min(period, 1.0)) return estimate(now);
-      period = 0; confirmations = 0; return {0, 0, 0};
-    }
-    confirmations = pending > 0 && std::abs(best_period - pending) < 0.2 * pending ? confirmations + 1 : 1;
-    pending = best_period;
-    if (confirmations >= 2) {
-      period = best_period;
-      coefficients = best_coefficients;
-      reference = now;
-      origin = phase;
-    }
-    return estimate(now);
-  }
-};
+struct Tracker::SpinFit : SpinFitter {};
 
 Tracker::Tracker(
   const std::string & config_path, Solver & solver, bool use_configured_nis_soft_gate)
@@ -134,7 +27,31 @@ Tracker::Tracker(
   omni_target_rank_{static_cast<int>(ArmorPriority::fifth)}
 {
   spin_fit_ = std::make_shared<SpinFit>();
+  // Keep the validated 13-state baseline unless an explicit profile opts in.
+  spin_fit_->min_cycles = 1.2;
+  spin_fit_->search_interval = 0.25;
+  spin_fit_->max_relative_uncertainty = 0;
+  spin_fit_->minimum_amplitude = 0.3;
+  spin_fit_->estimate_covariance = false;
   auto yaml = YAML::LoadFile(config_path);
+  const auto spin = yaml["spin_model"];
+  if (spin) {
+    if (spin["min_cycles"]) spin_fit_->min_cycles = spin["min_cycles"].as<double>();
+    if (spin["search_interval"]) spin_fit_->search_interval = spin["search_interval"].as<double>();
+    if (spin["max_relative_uncertainty"]) spin_fit_->max_relative_uncertainty = spin["max_relative_uncertainty"].as<double>();
+    if (spin["minimum_amplitude"]) spin_fit_->minimum_amplitude = spin["minimum_amplitude"].as<double>();
+    if (spin["fusion_weight"]) spin_fusion_weight_ = spin["fusion_weight"].as<double>();
+  }
+  if (!(spin_fit_->min_cycles >= 0.6 && spin_fit_->min_cycles <= 2.0) ||
+      !(spin_fit_->search_interval >= 0.05 && spin_fit_->search_interval <= 1.0) ||
+      !(spin_fit_->max_relative_uncertainty >= 0 && spin_fit_->max_relative_uncertainty <= 1.0) ||
+      !(spin_fit_->minimum_amplitude > 0 && spin_fit_->minimum_amplitude <= 30) ||
+      !(spin_fusion_weight_ >= 0.8 && spin_fusion_weight_ <= 1.0))
+    throw std::invalid_argument("Invalid spin_model configuration");
+  spin_fit_->estimate_covariance = spin_fusion_weight_ < 1.0;
+  spin_optimization_enabled_ = spin_fusion_weight_ < 1.0 || spin_fit_->min_cycles != 1.2 ||
+    spin_fit_->search_interval != 0.25 || spin_fit_->max_relative_uncertainty != 0 ||
+    spin_fit_->minimum_amplitude != 0.3;
   enemy_color_ = (yaml["enemy_color"].as<std::string>() == "red") ? Color::red : Color::blue;
   min_detect_count_ = yaml["min_detect_count"].as<int>();
   max_temp_lost_count_ = yaml["max_temp_lost_count"].as<int>();
@@ -159,6 +76,14 @@ Tracker::Tracker(
 }
 
 std::string Tracker::state() const { return state_; }
+
+std::array<double, 7> Tracker::spin_fit_info() const
+{
+  if (!spin_fit_) return {0.0, -1.0, 0.0, 0.0, 1.0, 0.0, 0.0};
+  return {spin_fit_->period, spin_fit_->lock_time,
+          static_cast<double>(spin_fit_->confirmations), spin_fit_->last_residual,
+          spin_fit_->relative_uncertainty, spin_fit_->amplitude, static_cast<double>(spin_fit_->generation)};
+}
 
 std::list<Target> Tracker::track(
   std::list<Armor> & armors, std::chrono::steady_clock::time_point t, bool use_enemy_color)
@@ -384,33 +309,34 @@ bool Tracker::set_target(std::list<Armor> & armors, std::chrono::steady_clock::t
                      armor.name == ArmorName::five);
 
   if (is_balance) {
-    Eigen::VectorXd P0_dig{{1, 64, 1, 64, 1, 64, 0.4, 100, 1, 1, 1}};
+    Eigen::VectorXd P0_dig{{1, 64, 1, 64, 1, 64, 0.4, 100, 1, 1, 1, 100, 25}};
     target_ = Target(armor, t, 0.2, 2, P0_dig);
   }
 
   else if (armor.name == ArmorName::outpost) {
-    Eigen::VectorXd P0_dig{{1, 64, 1, 64, 1, 64, 1, 100, 1, 0.5, 0.5}};
+    Eigen::VectorXd P0_dig{{1, 64, 1, 64, 1, 64, 1, 100, 1, 0.5, 0.5, 100, 25}};
     target_ = Target(armor, t, 0.2765, 3, P0_dig);
   }
 
   else if (armor.name == ArmorName::base) {
-    Eigen::VectorXd P0_dig{{1, 64, 1, 64, 1, 64, 0.4, 100, 1e-4, 0, 0}};
+    Eigen::VectorXd P0_dig{{1, 64, 1, 64, 1, 64, 0.4, 100, 1e-4, 0, 0, 100, 25}};
     target_ = Target(armor, t, 0.3205, 3, P0_dig);
   }
 
   else {
-    Eigen::VectorXd P0_dig{{1, 64, 1, 64, 1, 64, 0.4, 100, 1, 1, 1}};
+    Eigen::VectorXd P0_dig{{1, 64, 1, 64, 1, 64, 0.4, 100, 1, 1, 1, 100, 25}};
     target_ = Target(armor, t, 0.2, 4, P0_dig);
   }
 
   target_.set_nis_soft_gate_config(nis_soft_gate_config_);
-  *spin_fit_ = SpinFit{};
+  spin_fit_->reset();
+  last_fused_generation_ = 0;
   return true;
 }
 
 bool Tracker::update_target(std::list<Armor> & armors, std::chrono::steady_clock::time_point t)
 {
-  target_.predict_filter(t);
+  target_.predict(t);
 
   std::vector<Armor> matched_armors;
   matched_armors.reserve(3);
@@ -438,6 +364,10 @@ bool Tracker::update_target(std::list<Armor> & armors, std::chrono::steady_clock
   const double measured_phase = target_.ekf_x()[6];
   const auto fit = spin_fit_->update(std::chrono::duration<double>(t.time_since_epoch()).count(), measured_phase);
   target_.set_spin_motion(fit[0], fit[1], fit[2]);
+  if (fit[0] > 0 && spin_fit_->generation != last_fused_generation_) {
+    target_.fuse_spin_motion(fit[1], fit[2], spin_fit_->motion_covariance, spin_fusion_weight_);
+    last_fused_generation_ = spin_fit_->generation;
+  }
   return true;
 }
 

@@ -1,0 +1,81 @@
+# rm_aim_sim 仿真配置：JNU_vision_26_OrinNX 的 sim_mpc 使用。
+# 标定、灯条/装甲尺寸与仿真默认值一致；推理走 TensorRT（首次运行会从 onnx 生成 engine）。
+# engine 与硬件/TensorRT 版本绑定：Orin 的 engine 不能拿到 x86 上用，必须重新生成。
+
+enemy_color: "blue"          # 仿真默认靶车是蓝方；运行时仍会按 frame.appearance.team 覆盖
+yolo_name: yolov5_trt
+classify_model: assets/tiny_resnet.onnx
+yolo11_model_path: assets/yolo11.xml
+yolov8_model_path: assets/yolov8.xml
+# 指向 onnx：代码会在旁边生成 assets/0526.engine；不要指向 Orin 编的 engine
+yolov5_model_path: assets/0526.onnx
+device: GPU                  # TRT 后端不使用该字段，但构造函数要求存在
+min_confidence: 0.5
+use_traditional: false       # 仿真是渲染图，先用纯神经网络；确认稳定后再试 true
+
+roi:
+  x: 420
+  y: 50
+  width: 600
+  height: 600
+use_roi: false
+
+threshold: 150
+max_angle_error: 45
+min_lightbar_ratio: 1.5
+max_lightbar_ratio: 20
+min_lightbar_length: 8
+min_armor_ratio: 1
+max_armor_ratio: 5
+max_side_ratio: 1.5
+max_rectangular_error: 25
+
+min_detect_count: 3
+max_temp_lost_count: 20
+outpost_max_temp_lost_count: 75
+max_track_dt: 0.45
+
+yaw_offset: 0                # 度。仿真没有机械偏角
+pitch_offset: 0              # 度
+comming_angle: 60
+leaving_angle: 20
+decision_speed: 8
+high_speed_delay_time: 0.015
+low_speed_delay_time: 0.015
+
+first_tolerance: 5
+second_tolerance: 3
+judge_distance: 2
+auto_fire: true
+
+# rm_aim_sim 协议给出的虚拟相机标定（1440x1080, vfov 45°）
+camera_matrix: [1303.6753236814714, 0, 720, 0, 1303.6753236814714, 540, 0, 0, 1]
+distort_coeffs: [0, 0, 0, 0, 0]
+
+# 仿真云台四元数就是 R_gimbal2world，不能再带实车 IMU 安装偏角
+R_gimbal2imubody: [1, 0, 0, 0, 1, 0, 0, 0, 1]
+
+# optical -> gimbal：仿真 docs/integration.md 的默认值
+R_camera2gimbal: [0, 0, 1, -1, 0, 0, 0, -1, 0]
+t_camera2gimbal: [0.08, 0, 0.04]
+
+fire_thresh: 0.015
+max_yaw_acc: 50
+Q_yaw: [9e6, 0]
+R_yaw: [1]
+max_pitch_acc: 100
+Q_pitch: [9e6, 0]
+R_pitch: [1]
+
+# ---- sim_mpc 专用参数 ----
+sim:
+  channel: "default"
+  send_period_ms: 20
+  max_observation_age: 0.5
+
+spin_model:
+  min_cycles: 0.8
+  search_interval: 0.2
+  max_relative_uncertainty: 0.25
+  minimum_amplitude: 0.5
+  fusion_weight: 0.95
