@@ -79,3 +79,14 @@ spin_model:
   max_relative_uncertainty: 0.25
   minimum_amplitude: 0.5
   fusion_weight: 0.95
+  # A1: fuse the fitted instantaneous angular speed at lock time.
+  fuse_omega: true
+  lock_fusion_weight: 0.8
+  # A2: harmonic process noise (active only while a period is locked).
+  harmonic_omega_q_scale: 0.1
+  integrated_alpha_q: true
+  alpha_q: 25.0
+  mean_q: 0.25
+  # A3: earlier periodic lock.
+  holdout_fraction: 0.25
+  single_confirm_uncertainty: 0.15

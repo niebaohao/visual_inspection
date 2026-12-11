@@ -175,6 +175,117 @@ int main()
           "existing simulator config must retain the validated baseline by default");
   require(optimized_tracker.spin_optimization_enabled(),
           "explicit optimized profile must enable the tested candidate");
+
+  // A1: the fitted instantaneous angular speed must differentiate the fitted curve.
+  {
+    auto_aim::SpinFitter fitted_curve;
+    fitted_curve.period = 2.0;
+    fitted_curve.reference = 4.0;
+    fitted_curve.coefficients = Eigen::Vector4d(0.3, 2.0, 0.7, -0.4);
+    const double k_inst = 2 * CV_PI / fitted_curve.period;
+    const double now_inst = 4.7;
+    const double tau = now_inst - fitted_curve.reference;
+    const auto curve = [&](double s) {
+      return fitted_curve.coefficients[1] * s +
+             fitted_curve.coefficients[2] * std::sin(k_inst * s) +
+             fitted_curve.coefficients[3] * std::cos(k_inst * s);
+    };
+    const double h = 1e-5;
+    const double numeric = (curve(tau + h) - curve(tau - h)) / (2 * h);
+    require(std::abs(fitted_curve.omega(now_inst) - numeric) < 1e-6,
+            "instantaneous speed must match the derivative of the fitted curve");
+    const double expected = fitted_curve.coefficients[1] +
+      k_inst * (fitted_curve.coefficients[2] * std::cos(k_inst * tau) -
+                fitted_curve.coefficients[3] * std::sin(k_inst * tau));
+    require(std::abs(fitted_curve.omega(now_inst) - expected) < 1e-12,
+            "instantaneous speed must include the sinusoidal term");
+  }
+
+  // A3: clock resets must keep the new fitter options.
+  {
+    auto_aim::SpinFitter resettable;
+    resettable.holdout_fraction = 0.4;
+    resettable.single_confirm_uncertainty = 0.12;
+    resettable.update(0.0, 0.0);
+    resettable.update(0.5, 0.0);
+    require(resettable.period == 0 && resettable.holdout_fraction == 0.4 &&
+              resettable.single_confirm_uncertainty == 0.12,
+            "clock reset must preserve the new spin-model options");
+  }
+
+  // A2: default harmonic process noise must stay bit-identical to the baseline,
+  // and the integrated variant must stay symmetric positive semidefinite.
+  {
+    const Eigen::VectorXd zero_P = Eigen::VectorXd::Zero(13);
+    auto_aim::Target rate_baseline(first, t0, 0.2, 4, zero_P);
+    rate_baseline.set_spin_motion(0, 0, 0);
+    rate_baseline.predict(1.0 / 30);
+    auto_aim::Target harmonic(first, t0, 0.2, 4, zero_P);
+    harmonic.set_spin_motion(period, 4, 1);
+    harmonic.predict(1.0 / 30);
+    const auto & Q_default = harmonic.ekf().P;
+    const double dt = 1.0 / 30, a = std::pow(dt, 4) / 4, c = dt * dt;
+    require(std::abs(Q_default(6,6) - a * 200) < 1e-12 &&
+              std::abs(Q_default(7,7) - c * 200) < 1e-12 &&
+              std::abs(Q_default(11,11) - 25 * dt) < 1e-12 &&
+              std::abs(Q_default(12,12) - 0.25 * dt) < 1e-12,
+            "default harmonic Q must reproduce the legacy constant-rate noise");
+    const auto & Q_rate = rate_baseline.ekf().P;
+    require(std::abs(Q_rate(6,6) - a * 200) < 1e-12 && Q_rate(11,11) == 0.0 &&
+              Q_rate(12,12) == 0.0,
+            "constant-rate prediction must keep the legacy process noise");
+
+    auto_aim::SpinModelConfig integrated_config;
+    integrated_config.omega_q_scale = 0.1;
+    integrated_config.integrated_alpha_q = true;
+    auto_aim::Target integrated(first, t0, 0.2, 4, zero_P);
+    integrated.set_spin_model_config(integrated_config);
+    integrated.set_spin_motion(period, 4, 1);
+    integrated.predict(1.0 / 30);
+    const auto & Q_integrated = integrated.ekf().P;
+    require(std::abs(Q_integrated(11,11) - 25 * dt) < 0.01 * 25 * dt,
+            "integrated alpha noise must keep the alpha variance");
+    require(Q_integrated(7,7) < 0.11 * Q_default(7,7),
+            "integrated noise must remove most direct angular-speed noise");
+    require(Q_integrated(7,11) > 1e-8,
+            "integrated noise must couple angular speed and acceleration");
+    require((Q_integrated - Q_integrated.transpose()).norm() < 1e-12,
+            "integrated process noise must stay symmetric");
+    Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> spin_solver(Q_integrated);
+    require(spin_solver.eigenvalues().minCoeff() > -1e-10,
+            "integrated process noise must stay positive semidefinite");
+
+    // period == 0 must be bit-identical regardless of the harmonic options.
+    auto_aim::Target rate_a(first, t0, 0.2, 4, Eigen::VectorXd::Ones(13));
+    auto_aim::Target rate_b(first, t0, 0.2, 4, Eigen::VectorXd::Ones(13));
+    rate_b.set_spin_model_config(integrated_config);
+    rate_a.set_spin_motion(0, 0, 0);
+    rate_b.set_spin_motion(0, 0, 0);
+    rate_a.predict(0.02);
+    rate_b.predict(0.02);
+    require((rate_a.ekf().P - rate_b.ekf().P).norm() == 0.0,
+            "constant-rate prediction must ignore the harmonic spin options");
+  }
+
+  // A1: the three-state fusion must match conservative covariance intersection.
+  {
+    auto_aim::Target fused(first, t0, 0.2, 4, Eigen::VectorXd::Ones(13));
+    fused.set_spin_motion(period, 4, 1);
+    const auto prior = fused.ekf().P;
+    Eigen::Matrix<double, 3, 13> H = Eigen::Matrix<double, 3, 13>::Zero();
+    H(0, 7) = H(1, 12) = H(2, 11) = 1.0;
+    Eigen::Matrix3d reported = Eigen::Matrix3d::Identity();
+    Eigen::Matrix3d effective = reported;
+    effective(0,0) += 0.25; effective(1,1) += 0.25; effective(2,2) += 9.0;
+    const Eigen::MatrixXd expected =
+      (0.8 * prior.inverse() + 0.2 * H.transpose() * effective.inverse() * H).inverse();
+    require(fused.fuse_spin_motion(Eigen::Vector3d(4.2, 4.1, 1.5), reported, 0.8),
+            "valid three-state fit must be fused");
+    require((fused.ekf().P - expected).norm() < 1e-8,
+            "three-state fusion must match conservative covariance intersection");
+    require(fused.ekf_x()[7] != 0.0, "three-state fusion must update instantaneous speed");
+  }
+
   std::cout << "PASS: analytic reference, inverse/subdivision, MPC round trip, 13D covariance, "
                "latent-state learning, fallback and outpost observations\n";
 }

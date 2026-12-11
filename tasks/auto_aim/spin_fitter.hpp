@@ -16,14 +16,24 @@ struct SpinFitter
   double search_interval = 0.2;
   double max_relative_uncertainty = 0.25;
   double minimum_amplitude = 0.5;
+  // Fraction of the observed window held out for validation. 0.25 keeps the
+  // legacy 3/4 split bit-for-bit; smaller values learn from more samples.
+  double holdout_fraction = 0.25;
+  // Lock on a single fit when its relative frequency uncertainty is at most
+  // this value. Zero disables the shortcut and keeps the two-confirmation rule.
+  double single_confirm_uncertainty = 0.0;
   double relative_uncertainty = 1.0;
   double amplitude = 0.0;
   unsigned generation = 0;
   Eigen::Matrix2d motion_covariance = Eigen::Matrix2d::Identity();
+  // Covariance of {instantaneous omega, mean omega, acceleration} at lock time.
+  Eigen::Matrix3d motion_covariance3 = Eigen::Matrix3d::Identity();
   void reset()
   {
     const auto options = std::array<double, 4>{min_cycles, search_interval,
       max_relative_uncertainty, minimum_amplitude};
+    const double keep_holdout = holdout_fraction;
+    const double keep_single_confirm = single_confirm_uncertainty;
     const bool covariance_enabled = estimate_covariance;
     const unsigned previous_generation = generation;
     *this = SpinFitter{};
@@ -31,6 +41,8 @@ struct SpinFitter
     estimate_covariance = covariance_enabled;
     min_cycles = options[0]; search_interval = options[1];
     max_relative_uncertainty = options[2]; minimum_amplitude = options[3];
+    holdout_fraction = keep_holdout;
+    single_confirm_uncertainty = keep_single_confirm;
   }
   struct Sample { double time, angle; };
   std::array<Sample, 96> samples{};
@@ -46,6 +58,17 @@ struct SpinFitter
     const double k = 6.2831853071795864769 / period, t = now - reference;
     return {period, coefficients[1],
             -k * k * (coefficients[2] * std::sin(k * t) + coefficients[3] * std::cos(k * t))};
+  }
+
+  // Instantaneous angular speed of the fitted curve at `now` (rad/s). The
+  // constant term `coefficients[1]` is the mean speed; the sinusoidal part is
+  // what a constant-rate model cannot recover and must be fused explicitly.
+  double omega(double now) const
+  {
+    if (period == 0) return 0;
+    const double k = 6.2831853071795864769 / period, t = now - reference;
+    return coefficients[1] + k * (coefficients[2] * std::cos(k * t) -
+                                  coefficients[3] * std::sin(k * t));
   }
 
   std::array<double, 3> update(double now, double measured_phase)
@@ -74,12 +97,14 @@ struct SpinFitter
 
     double best_period = 0, best_score = 0.5, best_residual = 0, best_uncertainty = 1, best_amplitude = 0;
     Eigen::Matrix2d best_covariance = Eigen::Matrix2d::Identity();
+    Eigen::Matrix3d best_covariance3 = Eigen::Matrix3d::Identity();
     Eigen::Vector4d best_coefficients = Eigen::Vector4d::Zero();
     auto candidate = [&](double trial_period) {
       if (trial_period < 0.5 || trial_period > 4.0) return;
       int first = 0;
       while (first < count - 1 && now - samples[first].time > 1.6 * trial_period) ++first;
-      const int n = count - first, train = n * 3 / 4;
+      const int n = count - first;
+      const int train = std::max(8, std::min(n - 4, static_cast<int>(n * (1.0 - holdout_fraction))));
       if (n < 16 || now - samples[first].time < min_cycles * trial_period) return;
       const double k = 6.2831853071795864769 / trial_period;
       Eigen::Matrix4d normal = Eigen::Matrix4d::Zero();
@@ -118,6 +143,7 @@ struct SpinFitter
       if (!fit.allFinite() || amplitude < minimum_amplitude || amplitude > 30 || std::abs(fit[1]) > 50) return;
       double uncertainty = 1.0;
       Eigen::Matrix2d motion_covariance = Eigen::Matrix2d::Zero();
+      Eigen::Matrix3d motion_covariance3 = Eigen::Matrix3d::Identity();
       if (estimate_covariance || max_relative_uncertainty > 0) {
         // Frequency is identifiable only if the full phase curve constrains k.
         // This guards short-window fits without requiring a full 1.2 cycles.
@@ -146,9 +172,17 @@ struct SpinFitter
         motion_map(1,3) = -k*k;
         const Eigen::Matrix4d coefficient_covariance = normal.ldlt().solve(Eigen::Matrix4d::Identity()) * variance;
         motion_covariance = motion_map * coefficient_covariance * motion_map.transpose();
-        if (!motion_covariance.allFinite()) return;
+        // omega(0) = c1 + k*c2, mean = c1, alpha(0) = -k^2*c3.
+        Eigen::Matrix<double, 3, 4> motion_map3 = Eigen::Matrix<double, 3, 4>::Zero();
+        motion_map3(0, 1) = 1;
+        motion_map3(0, 2) = k;
+        motion_map3(1, 1) = 1;
+        motion_map3(2, 3) = -k * k;
+        motion_covariance3 = motion_map3 * coefficient_covariance * motion_map3.transpose();
+        if (!motion_covariance.allFinite() || !motion_covariance3.allFinite()) return;
       }
       best_covariance = motion_covariance;
+      best_covariance3 = motion_covariance3;
       best_uncertainty = uncertainty;
       best_amplitude = amplitude;
       best_period = trial_period;
@@ -171,7 +205,9 @@ struct SpinFitter
     confirmations = pending > 0 && std::abs(best_period - pending) < 0.2 * pending ? confirmations + 1 : 1;
     pending = best_period;
     last_residual = best_residual;
-    if (confirmations >= 2) {
+    const bool confident =
+      single_confirm_uncertainty > 0 && best_uncertainty <= single_confirm_uncertainty;
+    if (confirmations >= 2 || confident) {
       period = best_period;
       coefficients = best_coefficients;
       reference = now;
@@ -180,6 +216,7 @@ struct SpinFitter
       relative_uncertainty = best_uncertainty;
       amplitude = best_amplitude;
       motion_covariance = best_covariance;
+      motion_covariance3 = best_covariance3;
       ++generation;
     }
     return estimate(now);

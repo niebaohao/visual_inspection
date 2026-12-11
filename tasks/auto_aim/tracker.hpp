@@ -51,6 +51,9 @@ private:
   double max_track_dt_ = 0.1;
   struct SpinFit;
   double spin_fusion_weight_ = 1.0;
+  double lock_fusion_weight_ = 1.0;
+  bool spin_fuse_omega_ = false;
+  SpinModelConfig spin_model_config_{};
   bool spin_optimization_enabled_ = false;
   unsigned last_fused_generation_ = 0;
   std::shared_ptr<SpinFit> spin_fit_;  // History stays in Tracker, never copied into MPC targets.

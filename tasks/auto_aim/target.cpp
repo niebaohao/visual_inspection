@@ -233,6 +233,46 @@ OutpostPrimaryDecision choose_outpost_primary_slot(
   decision.rule = 6; // keep_prev_step_not_visible
   return decision;
 }
+
+// Discrete process noise for the closed rotation subspace {theta, omega, alpha,
+// mean_omega}: noise enters only through alpha and mean_omega and is propagated
+// by the exact transition, so cross terms stay physically consistent.
+Eigen::Matrix4d harmonic_process_noise(double dt, double period, double q_alpha, double q_mean)
+{
+  struct Cache
+  {
+    double dt = -1.0, period = 0.0, q_alpha = 0.0, q_mean = 0.0;
+    Eigen::Matrix4d Q = Eigen::Matrix4d::Zero();
+  };
+  static thread_local Cache cache;
+  const double T = std::abs(dt);
+  if (cache.dt == T && cache.period == period && cache.q_alpha == q_alpha &&
+      cache.q_mean == q_mean) return cache.Q;
+
+  Eigen::Matrix4d Qc = Eigen::Matrix4d::Zero();
+  Qc(2, 2) = q_alpha;
+  Qc(3, 3) = q_mean;
+  static constexpr int idx[4] = {6, 7, 11, 12};
+  constexpr int kSteps = 8;  // composite Simpson, even number of intervals
+  auto sample = [&](double tau) {
+    const Eigen::Matrix<double, 13, 13> F = spin_transition(tau, period);
+    Eigen::Matrix4d Fr;
+    for (int r = 0; r < 4; ++r)
+      for (int c = 0; c < 4; ++c) Fr(r, c) = F(idx[r], idx[c]);
+    return Eigen::Matrix4d(Fr * Qc * Fr.transpose());
+  };
+  Eigen::Matrix4d integral = sample(0.0) + sample(T);
+  for (int i = 1; i < kSteps; ++i) {
+    const double weight = (i % 2 == 0) ? 2.0 : 4.0;
+    integral += weight * sample(T * i / kSteps);
+  }
+  cache.dt = T;
+  cache.period = period;
+  cache.q_alpha = q_alpha;
+  cache.q_mean = q_mean;
+  cache.Q = (T / (3.0 * kSteps)) * integral;
+  return cache.Q;
+}
 } // namespace
 
 Target::Target(
@@ -348,6 +388,37 @@ bool Target::fuse_spin_motion(double mean_speed, double acceleration,
   return true;
 }
 
+bool Target::fuse_spin_motion(const Eigen::Vector3d & measurement,
+                              const Eigen::Matrix3d & covariance, double prior_weight)
+{
+  if (name == ArmorName::outpost || spin_period_ <= 0.2 || prior_weight >= 1.0 ||
+      prior_weight < 0.5 || !measurement.allFinite() || !covariance.allFinite()) return false;
+  Eigen::Matrix<double, 3, 13> H = Eigen::Matrix<double, 3, 13>::Zero();
+  H(0, 7) = 1.0;   // instantaneous angular speed
+  H(1, 12) = 1.0;  // mean angular speed
+  H(2, 11) = 1.0;  // angular acceleration
+  Eigen::Matrix3d R = 0.5 * (covariance + covariance.transpose());
+  R(0,0) += 0.25;  // speed floor: (0.5 rad/s)^2
+  R(1,1) += 0.25;
+  R(2,2) += 9.0;   // acceleration floor: (3 rad/s^2)^2
+  if (!R.ldlt().isPositive()) return false;
+  Eigen::Vector3d observation = measurement;
+  observation[2] = std::clamp(observation[2], -50.0, 50.0);
+  const Eigen::Vector3d innovation = observation - H * ekf_.x;
+  const Eigen::Matrix3d innovation_covariance = H * ekf_.P * H.transpose() + R;
+  const auto gate = innovation_covariance.ldlt();
+  if (!gate.isPositive() || innovation.dot(gate.solve(innovation)) > 11.34) return false;  // 3 dof, 99%
+  const Eigen::Matrix3d effective_R = R * (prior_weight / (1.0-prior_weight));
+  const Eigen::Matrix3d S = H * ekf_.P * H.transpose() + effective_R;
+  const Eigen::MatrixXd K = S.ldlt().solve(H * ekf_.P).transpose();
+  const Eigen::MatrixXd I_KH = Eigen::MatrixXd::Identity(13,13) - K * H;
+  const Eigen::MatrixXd P = (I_KH * ekf_.P * I_KH.transpose() + K * effective_R * K.transpose()) / prior_weight;
+  ekf_.x += K * innovation;
+  ekf_.x[6] = tools::limit_rad(ekf_.x[6]);
+  ekf_.P = 0.5 * (P + P.transpose());
+  return true;
+}
+
 void Target::predict(std::chrono::steady_clock::time_point t)
 {
   const auto dt = tools::delta_time(t, t_);
@@ -377,8 +448,25 @@ void Target::predict(double dt)
     Q(pos + 1, pos + 1) = c * variance;
   }
   if (harmonic) {
-    Q(11, 11) = 25.0 * t_abs;
-    Q(12, 12) = 0.25 * t_abs;
+    // The harmonic transition constrains theta/omega through alpha, so an
+    // independent large random walk on theta/omega would let PnP switches leak
+    // into the phase. Scale that block; optionally move all spin noise to the
+    // highest-order states and let the transition spread it.
+    const double omega_scale = spin_model_config_.omega_q_scale;
+    if (omega_scale != 1.0) {
+      for (int r : {6, 7})
+        for (int c : {6, 7}) Q(r, c) *= omega_scale;
+    }
+    if (spin_model_config_.integrated_alpha_q) {
+      const Eigen::Matrix4d Q_spin = harmonic_process_noise(
+        dt, spin_period_, spin_model_config_.alpha_q, spin_model_config_.mean_q);
+      static constexpr int idx[4] = {6, 7, 11, 12};
+      for (int r = 0; r < 4; ++r)
+        for (int c = 0; c < 4; ++c) Q(idx[r], idx[c]) += Q_spin(r, c);
+    } else {
+      Q(11, 11) = spin_model_config_.alpha_q * t_abs;
+      Q(12, 12) = spin_model_config_.mean_q * t_abs;
+    }
   }
   if (convergened() && name == ArmorName::outpost && std::abs(ekf_.x[7]) > 2.0) {
     ekf_.x[7] = ekf_.x[7] > 0 ? 2.51 : -2.51;

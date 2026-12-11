@@ -35,23 +35,54 @@ Tracker::Tracker(
   spin_fit_->estimate_covariance = false;
   auto yaml = YAML::LoadFile(config_path);
   const auto spin = yaml["spin_model"];
+  bool lock_weight_configured = false;
   if (spin) {
     if (spin["min_cycles"]) spin_fit_->min_cycles = spin["min_cycles"].as<double>();
     if (spin["search_interval"]) spin_fit_->search_interval = spin["search_interval"].as<double>();
     if (spin["max_relative_uncertainty"]) spin_fit_->max_relative_uncertainty = spin["max_relative_uncertainty"].as<double>();
     if (spin["minimum_amplitude"]) spin_fit_->minimum_amplitude = spin["minimum_amplitude"].as<double>();
     if (spin["fusion_weight"]) spin_fusion_weight_ = spin["fusion_weight"].as<double>();
+    if (spin["fuse_omega"]) spin_fuse_omega_ = spin["fuse_omega"].as<bool>();
+    if (spin["lock_fusion_weight"]) {
+      lock_fusion_weight_ = spin["lock_fusion_weight"].as<double>();
+      lock_weight_configured = true;
+    }
+    if (spin["holdout_fraction"]) spin_fit_->holdout_fraction = spin["holdout_fraction"].as<double>();
+    if (spin["single_confirm_uncertainty"])
+      spin_fit_->single_confirm_uncertainty = spin["single_confirm_uncertainty"].as<double>();
+    if (spin["harmonic_omega_q_scale"])
+      spin_model_config_.omega_q_scale = spin["harmonic_omega_q_scale"].as<double>();
+    if (spin["integrated_alpha_q"])
+      spin_model_config_.integrated_alpha_q = spin["integrated_alpha_q"].as<bool>();
+    if (spin["alpha_q"]) spin_model_config_.alpha_q = spin["alpha_q"].as<double>();
+    if (spin["mean_q"]) spin_model_config_.mean_q = spin["mean_q"].as<double>();
   }
+  if (!lock_weight_configured) lock_fusion_weight_ = spin_fusion_weight_;
   if (!(spin_fit_->min_cycles >= 0.6 && spin_fit_->min_cycles <= 2.0) ||
       !(spin_fit_->search_interval >= 0.05 && spin_fit_->search_interval <= 1.0) ||
       !(spin_fit_->max_relative_uncertainty >= 0 && spin_fit_->max_relative_uncertainty <= 1.0) ||
       !(spin_fit_->minimum_amplitude > 0 && spin_fit_->minimum_amplitude <= 30) ||
-      !(spin_fusion_weight_ >= 0.8 && spin_fusion_weight_ <= 1.0))
+      !(spin_fusion_weight_ >= 0.8 && spin_fusion_weight_ <= 1.0) ||
+      !(lock_fusion_weight_ >= 0.5 && lock_fusion_weight_ <= 1.0) ||
+      !(spin_fit_->holdout_fraction >= 0.0 && spin_fit_->holdout_fraction <= 0.75) ||
+      !(spin_fit_->single_confirm_uncertainty >= 0.0 &&
+        spin_fit_->single_confirm_uncertainty <= 1.0) ||
+      !(spin_model_config_.omega_q_scale >= 0.0 && spin_model_config_.omega_q_scale <= 1.0) ||
+      !(spin_model_config_.alpha_q > 0.0 && spin_model_config_.mean_q > 0.0))
     throw std::invalid_argument("Invalid spin_model configuration");
+  if (spin_fuse_omega_ && spin_fusion_weight_ >= 1.0)
+    throw std::invalid_argument("spin_model.fuse_omega requires fusion_weight < 1");
+  if (spin_fit_->single_confirm_uncertainty > 0 && spin_fusion_weight_ >= 1.0 &&
+      spin_fit_->max_relative_uncertainty <= 0)
+    throw std::invalid_argument(
+      "spin_model.single_confirm_uncertainty requires covariance estimation");
   spin_fit_->estimate_covariance = spin_fusion_weight_ < 1.0;
   spin_optimization_enabled_ = spin_fusion_weight_ < 1.0 || spin_fit_->min_cycles != 1.2 ||
     spin_fit_->search_interval != 0.25 || spin_fit_->max_relative_uncertainty != 0 ||
-    spin_fit_->minimum_amplitude != 0.3;
+    spin_fit_->minimum_amplitude != 0.3 || spin_fuse_omega_ ||
+    spin_fit_->holdout_fraction != 0.25 || spin_fit_->single_confirm_uncertainty > 0 ||
+    spin_model_config_.omega_q_scale != 1.0 || spin_model_config_.integrated_alpha_q ||
+    spin_model_config_.alpha_q != 25.0 || spin_model_config_.mean_q != 0.25;
   enemy_color_ = (yaml["enemy_color"].as<std::string>() == "red") ? Color::red : Color::blue;
   min_detect_count_ = yaml["min_detect_count"].as<int>();
   max_temp_lost_count_ = yaml["max_temp_lost_count"].as<int>();
@@ -329,6 +360,7 @@ bool Tracker::set_target(std::list<Armor> & armors, std::chrono::steady_clock::t
   }
 
   target_.set_nis_soft_gate_config(nis_soft_gate_config_);
+  target_.set_spin_model_config(spin_model_config_);
   spin_fit_->reset();
   last_fused_generation_ = 0;
   return true;
@@ -362,10 +394,20 @@ bool Tracker::update_target(std::list<Armor> & armors, std::chrono::steady_clock
   }
   // Fit the filtered chassis phase once per image, avoiding noisy PnP plate switches.
   const double measured_phase = target_.ekf_x()[6];
-  const auto fit = spin_fit_->update(std::chrono::duration<double>(t.time_since_epoch()).count(), measured_phase);
+  const double now_s = std::chrono::duration<double>(t.time_since_epoch()).count();
+  const double old_period = target_.spin_period();
+  const auto fit = spin_fit_->update(now_s, measured_phase);
   target_.set_spin_motion(fit[0], fit[1], fit[2]);
   if (fit[0] > 0 && spin_fit_->generation != last_fused_generation_) {
-    target_.fuse_spin_motion(fit[1], fit[2], spin_fit_->motion_covariance, spin_fusion_weight_);
+    if (spin_fuse_omega_) {
+      const bool relock =
+        old_period <= 0.2 || std::abs(fit[0] - old_period) > 0.25 * old_period;
+      target_.fuse_spin_motion(
+        Eigen::Vector3d(spin_fit_->omega(now_s), fit[1], fit[2]),
+        spin_fit_->motion_covariance3, relock ? lock_fusion_weight_ : spin_fusion_weight_);
+    } else {
+      target_.fuse_spin_motion(fit[1], fit[2], spin_fit_->motion_covariance, spin_fusion_weight_);
+    }
     last_fused_generation_ = spin_fit_->generation;
   }
   return true;
