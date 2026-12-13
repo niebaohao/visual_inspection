@@ -1,46 +1,68 @@
 # 13 维自旋 EKF 与解析预测
 
-状态顺序为 `[xc, vx, yc, vy, zc, vz, theta, omega, r, dr, dh, alpha, mean_omega]`。
-前 11 维索引保持不变，新增角加速度 `alpha` 和平均角速度 `mean_omega`。
+## 1. 状态定义与解析转移
 
-周期由原有观测拟合器识别，频率 `k = 2*pi/period` 仍是外部模型参数，不是新增状态。
-周期可信时，旋转连续模型为：
+状态向量为 13 维（前 11 维与历史 11 维模型完全兼容）：
 
+```text
+[xc, vx, yc, vy, zc, vz, theta, omega, r, dr, dh, alpha, mean_omega]
 ```
-theta' = omega
-omega' = alpha
-alpha' = -k*k*(omega - mean_omega)
+
+其中新增 `alpha`（角加速度，`x[11]`）与 `mean_omega`（平均角速度，`x[12]`）。
+
+当观测拟合器识别到可信周期 `period > 0.2 s`（角频率 `k = 2*pi / period`）时，旋转子空间满足连续谐振动力学：
+
+```text
+theta'      = omega
+omega'      = alpha
+alpha'      = -k^2 * (omega - mean_omega)
 mean_omega' = 0
 ```
 
-`spin_transition.hpp` 给出该线性子系统的解析转移矩阵，包括负时间步。
-滤波与 MPC 使用同一矩阵传播状态和协方差；旧的 0.15 秒局部二次拟合、
-`fast_dw`/`fast_acc`、指数衰减外挂相位修正已移除。
-原装甲板观测几何保留，观测雅可比扩展到 13 列；两个新增状态通过交叉协方差获得观测更新。
+- `tasks/auto_aim/spin_transition.hpp` 给出该线性系统的闭式 13×13 状态转移矩阵 `F(dt, period)`，含小相位级数展开及**负时间步精确逆**（`F(-dt) * F(dt) = I`）。
+- 滤波更新与 MPC 参考轨迹采样共用同一解析转移矩阵；周期未锁定或失锁（`period == 0`）以及前哨站目标自动退回恒角速度模型。
+- 观测雅可比扩展至 13 列（新增两列为 0），`alpha` 与 `mean_omega` 通过交叉协方差接受装甲板观测修正。
 
-新周期首次锁定或周期相对变化超过 25% 时，拟合结果仅初始化新增状态及其协方差。
-常规拟合刷新不覆盖 EKF 后验。周期失锁时退回原恒角速度预测，避免没有周期证据时强行外推角加速度。
-前哨站仍使用原有恒角速度逻辑，但状态、协方差和多装甲板观测矩阵统一支持 13 维。
+## 2. 周期识别、相关观测融合与抗退化保护
 
-平移及角速度原过程噪声保持原尺度。周期模型新增角加速度、平均角速度过程噪声对角项分别为
-`25*abs(dt)`、`0.25*abs(dt)`。这些是初始工程参数，需要通过独立实测验证。
+- **观测周期识别（`tasks/auto_aim/spin_fitter.hpp`）**：
+  - 搜索周期范围 `0.3 ~ 4.0 s`（覆盖高频变速与常规正弦变速），采用留出集直线对比、频率 Fisher 信息不确定度门限以及**自旋准入门槛**（要求显著平均转速或累计转角跨度，防止纯平移视角漂移与静态噪声误锁）。
+  - 锁定时若单频谐波跟踪残差升高（如多正弦复合变速 `custom` 或转速突变），自动输出模型失配度，动态退火角速度过程噪声并加快解锁回退。
+- **协方差交集融合（`Target::fuse_spin_motion`）**：
+  - 拟合器与 EKF 共用历史相位，仅在新 generation 产出时按保守先验权重做协方差交集（Covariance Intersection）融合（支持 2 维 `{mean_omega, alpha}` 或 3 维 `{omega, mean_omega, alpha}`），绝不逐帧硬覆盖后验。
+- **平移机动与弹道选板增强**：
+  - 非切板帧检测到显著位置新息时自适应放大平移过程噪声，加快折返加减速段的收敛；
+  - `Planner` 执行两步弹道飞行时间迭代，并按旋转方向补偿出膛延迟切板偏置；`sim_mpc` 以真实目标瞄准角与 `plan.fire` 约束开火门限，避免切板过渡空档误射。
 
-## 编译和验证
+## 3. 配置契约（基线档 vs 优化档）
 
-在本机已配置的构建目录中：
+- **默认基线配置 `configs/sim.yaml`**：不包含 `spin_model` 段，保持已验证的保守 13 维默认行为（遥测标识 `model = ekf13_analytic`）。
+- **显式优化配置 `configs/sim_optimized.yaml`**：通过 `spin_model` 段启用提前锁定（`min_cycles: 0.85`，双次确认）、瞬时角速度 3 维融合及 Simpson 积分谐波过程噪声（遥测标识 `model = ekf13_opt`）。
+
+```yaml
+spin_model:
+  min_cycles: 0.85
+  search_interval: 0.2
+  max_relative_uncertainty: 0.25
+  minimum_amplitude: 0.5
+  fusion_weight: 0.95
+  fuse_omega: true
+  lock_fusion_weight: 0.8
+  harmonic_omega_q_scale: 0.15
+  integrated_alpha_q: true
+  alpha_q: 25.0
+  mean_q: 0.25
+  holdout_fraction: 0.25
+  single_confirm_uncertainty: 0.0
+```
+
+## 4. 编译与单元测试
 
 ```bash
-source /home/qian/sim_ws/tools/linux/env.sh
+source /home/qian/sim_ws/rm_aim_sim/tools/linux/env.sh
 cmake -S . -B build_fit -DBUILD_TESTING=ON
 cmake --build build_fit --target sim_mpc target_analytic_test -j2
 ctest --test-dir build_fit --output-on-failure
 ```
 
-`target_analytic_test` 验证解析正弦解、正反向传播、时间拆分一致性、实际 Target 的 MPC
-回退往返、13 维后验协方差、隐状态观测更新、失锁回退以及前哨站多装甲板更新。
-仿真遥测增加 `model=ekf13_analytic` 和 `state_dim=13`，可检查实际运行的二进制版本。
-
-本次测试的旧二进制、运行脚本、构建日志和原始逐发数据保存于
-`/home/qian/sim_ws/.logs/13d-20261211/`，旧二进制为 `sim_mpc_11d`。
-
-后续可选优化及默认保留原版的决策见 [优化说明](ekf13_optimization.md) 和 [独立成对回归结果](ekf13_optimization_evaluation.md)。
+`tests/target_analytic_test.cpp` 覆盖正反向解析转移、时间细分一致性、MPC 往返无漂移、13 维协方差正定性、2 维/3 维协方差交集信息形式、快周期识别、恒速/静态/平移伪漂移零误锁、谐波失配退火以及前哨站多板观测更新。

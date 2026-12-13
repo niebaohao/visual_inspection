@@ -357,6 +357,7 @@ void Target::set_spin_motion(double period, double mean_speed, double accelerati
     ekf_.P(11, 11) = 100.0;
     ekf_.P(12, 12) = 25.0;
   }
+  if (!now_periodic) harmonic_mismatch_ = 0.0;
   spin_period_ = period;
 }
 
@@ -439,7 +440,12 @@ void Target::predict(double dt)
   const double a = std::pow(t_abs, 4) / 4.0;
   const double b = std::pow(t_abs, 3) / 2.0;
   const double c = t_abs * t_abs;
-  const double v1 = name == ArmorName::outpost ? 10.0 : 100.0;
+  const double base_v1 = name == ArmorName::outpost ? 10.0 : 100.0;
+  const double v1 = base_v1 * (dt > 0.0 ? translation_maneuver_scale_ : 1.0);
+  if (dt > 0.0 && translation_maneuver_scale_ > 1.0) {
+    translation_maneuver_scale_ =
+      1.0 + std::exp(-dt / 0.15) * (translation_maneuver_scale_ - 1.0);
+  }
   const double v2 = name == ArmorName::outpost ? 100.0 : 200.0;
   for (int pos : {0, 2, 4, 6}) {
     const double variance = pos == 6 ? v2 : v1;
@@ -450,9 +456,10 @@ void Target::predict(double dt)
   if (harmonic) {
     // The harmonic transition constrains theta/omega through alpha, so an
     // independent large random walk on theta/omega would let PnP switches leak
-    // into the phase. Scale that block; optionally move all spin noise to the
-    // highest-order states and let the transition spread it.
-    const double omega_scale = spin_model_config_.omega_q_scale;
+    // into the phase. Scale that block while single-frequency tracking agrees,
+    // and anneal back toward 1.0 when multi-sine/step mismatch appears.
+    const double base_scale = spin_model_config_.omega_q_scale;
+    const double omega_scale = base_scale + (1.0 - base_scale) * harmonic_mismatch_;
     if (omega_scale != 1.0) {
       for (int r : {6, 7})
         for (int c : {6, 7}) Q(r, c) *= omega_scale;
@@ -743,7 +750,7 @@ void Target::update_ypda(const Armor & armor, int id)
   auto delta_angle = tools::limit_rad(armor.ypr_in_world[0] - center_yaw);
   Eigen::VectorXd R_dig{{4e-3,
                          4e-3,
-                         std::log(std::abs(delta_angle) + 1) + 1,
+                         0.5 * std::log(std::abs(delta_angle) + 1) + 0.25,
                          std::log(std::abs(armor.ypd_in_world[2]) + 1) / 200 + 9e-2}};
   Eigen::MatrixXd R = R_dig.asDiagonal();
 
@@ -765,6 +772,15 @@ void Target::update_ypda(const Armor & armor, int id)
   const Eigen::VectorXd & ypd = armor.ypd_in_world;
   const Eigen::VectorXd & ypr = armor.ypr_in_world;
   Eigen::VectorXd z{{ypd[0], ypd[1], ypd[2], ypr[0]}};
+
+  if (!is_switch_ && update_count_ > 3 && name != ArmorName::outpost) {
+    const Eigen::VectorXd prior_innovation = z_subtract(z, h(ekf_.x));
+    const double dist = std::max(0.5, ypd[2]);
+    const double lateral_err = dist * std::hypot(prior_innovation[0], prior_innovation[1]);
+    const double pos_err = std::hypot(lateral_err, 0.4 * std::abs(prior_innovation[2]));
+    const double target_scale = 1.0 + std::clamp((pos_err - 0.022) / 0.012, 0.0, 6.0);
+    translation_maneuver_scale_ = std::max(translation_maneuver_scale_, target_scale);
+  }
 
   ekf_.update(z, H, R, h, z_subtract);
 }

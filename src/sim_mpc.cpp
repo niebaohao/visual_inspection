@@ -324,7 +324,10 @@ int main(int argc, char ** argv)
                 const double dyaw = std::remainder(plan.yaw - g_yaw, 2.0 * kPi);
                 const double dpitch = plan.pitch - g_pitch;
                 const double err_rad = std::hypot(dyaw, dpitch);
-                err_deg = err_rad * 180.0 / kPi;
+                const double target_dyaw = std::remainder(plan.target_yaw - g_yaw, 2.0 * kPi);
+                const double target_dpitch = plan.target_pitch - g_pitch;
+                const double target_err_rad = std::hypot(target_dyaw, target_dpitch);
+                err_deg = target_err_rad * 180.0 / kPi;
 
                 do_control = aim_enabled;
                 if (do_control) {
@@ -334,7 +337,12 @@ int main(int argc, char ** argv)
                     const auto t_state = tracker->state();
                     const bool tracked = (t_state == "tracking" || t_state == "temp_lost");
                     const double gate_rad = std::max(0.1, fire_gate_deg) * (kPi / 180.0);
-                    do_fire = tracked && (err_rad <= gate_rad || (plan.fire && err_rad <= gate_rad * 1.5));
+                    // Require actual barrel alignment with the target shooting trajectory
+                    // (or MPC fire approval) so plate-switch slews do not fire into empty air.
+                    do_fire = tracked &&
+                              (target_err_rad <= gate_rad ||
+                               (plan.fire && err_rad <= gate_rad * 1.25 &&
+                                target_err_rad <= gate_rad * 1.5));
                   }
                 }
               }

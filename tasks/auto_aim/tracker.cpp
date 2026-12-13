@@ -397,6 +397,7 @@ bool Tracker::update_target(std::list<Armor> & armors, std::chrono::steady_clock
   const double now_s = std::chrono::duration<double>(t.time_since_epoch()).count();
   const double old_period = target_.spin_period();
   const auto fit = spin_fit_->update(now_s, measured_phase);
+  target_.set_harmonic_mismatch(spin_fit_->mismatch);
   target_.set_spin_motion(fit[0], fit[1], fit[2]);
   if (fit[0] > 0 && spin_fit_->generation != last_fused_generation_) {
     if (spin_fuse_omega_) {

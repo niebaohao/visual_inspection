@@ -286,6 +286,49 @@ int main()
     require(fused.ekf_x()[7] != 0.0, "three-state fusion must update instantaneous speed");
   }
 
+  // Fast periodic modulation (< 0.5 s) and translation viewing-angle false-lock guard.
+  {
+    auto_aim::SpinFitter fast_period;
+    std::mt19937 rng(77);
+    std::normal_distribution<double> noise(0, 0.015);
+    const double T_fast = 0.36, k_fast = 2 * CV_PI / T_fast;
+    for (int i = 0; i < 180; ++i) {
+      const double t = i / 60.0;
+      const double theta = 6.0 * t + (2.2 / k_fast) * (1.0 - std::cos(k_fast * t)) + noise(rng);
+      fast_period.update(t, tools::limit_rad(theta));
+    }
+    require(fast_period.period > 0 && std::abs(fast_period.period / T_fast - 1.0) < 0.1,
+            "fitter must identify fast periodic modulation below 0.5 s");
+
+    auto_aim::SpinFitter translation_drift;
+    int false_locks = 0;
+    for (int i = 0; i < 300; ++i) {
+      const double t = i / 30.0;
+      const double theta = 0.11 * std::sin(2 * CV_PI * t / 2.6) + noise(rng);
+      false_locks += translation_drift.update(t, tools::limit_rad(theta))[0] > 0;
+    }
+    require(false_locks == 0,
+            "non-rotating translation viewing-angle drift must not trigger a periodic lock");
+  }
+
+  // Harmonic mismatch annealing must restore angular-speed process noise on multi-sine/jumps.
+  {
+    auto_aim::SpinModelConfig cfg;
+    cfg.omega_q_scale = 0.15;
+    cfg.integrated_alpha_q = true;
+    auto_aim::Target clean_target(first, t0, 0.2, 4, Eigen::VectorXd::Zero(13));
+    auto_aim::Target mismatched_target(first, t0, 0.2, 4, Eigen::VectorXd::Zero(13));
+    clean_target.set_spin_model_config(cfg);
+    mismatched_target.set_spin_model_config(cfg);
+    clean_target.set_spin_motion(period, 4, 1);
+    mismatched_target.set_spin_motion(period, 4, 1);
+    mismatched_target.set_harmonic_mismatch(1.0);
+    clean_target.predict(1.0 / 30);
+    mismatched_target.predict(1.0 / 30);
+    require(mismatched_target.ekf().P(7, 7) > 4.0 * clean_target.ekf().P(7, 7),
+            "harmonic mismatch must anneal omega process noise back toward constant-rate scale");
+  }
+
   std::cout << "PASS: analytic reference, inverse/subdivision, MPC round trip, 13D covariance, "
                "latent-state learning, fallback and outpost observations\n";
 }

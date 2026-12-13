@@ -2,6 +2,7 @@
 #define AUTO_AIM__TARGET_HPP
 
 #include <Eigen/Dense>
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <string>
@@ -106,6 +107,7 @@ public:
   bool fuse_spin_motion(const Eigen::Vector3d & measurement,
                         const Eigen::Matrix3d & covariance, double prior_weight = 0.95);
   void set_spin_model_config(const SpinModelConfig & config) { spin_model_config_ = config; }
+  void set_harmonic_mismatch(double mismatch) { harmonic_mismatch_ = std::clamp(mismatch, 0.0, 1.0); }
   double spin_period() const { return spin_period_; }
 
   /**
@@ -153,6 +155,8 @@ private:
   std::chrono::steady_clock::time_point t_; ///< 内部记录的最近一次处理的时间戳用于算dt
 
   double spin_period_ = 0.0;  ///< Learned from observations; zero means no reliable periodic fit.
+  double harmonic_mismatch_ = 0.0;  ///< [0, 1] anneals omega noise back to 1.0 on multi-sine/jumps.
+  double translation_maneuver_scale_ = 1.0;  ///< Boosts linear process noise during chassis acceleration.
   SpinModelConfig spin_model_config_;  ///< Periodic process-noise options; defaults keep the baseline.
   /**
    * @brief 传统目标的专用观测更新步骤，使用装甲板极坐标 (yaw, pitch, distance, angle) 来做观测反馈

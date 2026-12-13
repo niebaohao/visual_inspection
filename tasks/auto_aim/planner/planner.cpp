@@ -1,5 +1,7 @@
 #include "planner.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <vector>
 
 #include "tools/math_tools.hpp"
@@ -34,18 +36,20 @@ Plan Planner::plan(Target target, double bullet_speed)
     bullet_speed = 22;
   }
   // bullet_speed =12.0;
-  // 1. Predict fly_time
-  Eigen::Vector3d xyz;
-  auto min_dist = 1e10;
-  for (auto & xyza : target.armor_xyza_list()) {
-    auto dist = xyza.head<2>().norm();
-    if (dist < min_dist) {
-      min_dist = dist;
-      xyz = xyza.head<3>();
-    }
+  // 1. Predict fly_time (two-step fixed-point iteration for moving/spinning targets)
+  const Eigen::Vector4d xyza0 = select_armor(target);
+  auto bullet_traj = tools::Trajectory(bullet_speed, xyza0.head<2>().norm(), xyza0.z());
+  if (bullet_traj.unsolvable) {
+    tools::logger()->warn("Unsolvable target {:.2f}: initial trajectory", bullet_speed);
+    return {false};
   }
-  auto bullet_traj = tools::Trajectory(bullet_speed, min_dist, xyz.z());
-  target.predict(bullet_traj.fly_time);
+  const double fly_time0 = bullet_traj.fly_time;
+  target.predict(fly_time0);
+  const Eigen::Vector4d xyza1 = select_armor(target);
+  const auto refined_traj = tools::Trajectory(bullet_speed, xyza1.head<2>().norm(), xyza1.z());
+  if (!refined_traj.unsolvable) {
+    target.predict(refined_traj.fly_time - fly_time0);
+  }
 
   // 2. Get trajectory
   double yaw0;
@@ -164,24 +168,45 @@ void Planner::setup_pitch_solver(const std::string & config_path)
   pitch_solver_->settings->max_iter = 10;
 }
 
-Eigen::Matrix<double, 2, 1> Planner::aim(const Target & target, double bullet_speed)
+Eigen::Vector4d Planner::select_armor(const Target & target) const
 {
-  Eigen::Vector3d xyz;
-  double yaw;
-  auto min_dist = 1e10;
+  const auto armor_list = target.armor_xyza_list();
+  const auto & x = target.ekf_x();
+  const double omega = x[7];
+  // Lead plate switching by the ~15 ms firing delay along the spin direction so
+  // shots do not chase an outgoing plate past +45 deg.
+  const bool apply_bias = target.name != ArmorName::outpost && std::abs(omega) > 1.5;
+  const double phase_bias = apply_bias ? std::clamp(omega * 0.015, -0.15, 0.15) : 0.0;
+  const double center_dist = std::hypot(x[0], x[2]);
+  const double center_yaw = std::atan2(x[2], x[0]);
 
-  for (auto & xyza : target.armor_xyza_list()) {
-    auto dist = xyza.head<2>().norm();
-    if (dist < min_dist) {
-      min_dist = dist;
-      xyz = xyza.head<3>();
-      yaw = xyza[3];
+  Eigen::Vector4d best_xyza = Eigen::Vector4d::Zero();
+  double min_score = 1e10;
+  for (const auto & xyza : armor_list) {
+    double score = xyza.head<2>().norm();
+    if (phase_bias != 0.0 && center_dist > 1e-3) {
+      const double r = std::hypot(x[0] - xyza[0], x[2] - xyza[1]);
+      const double delta = tools::limit_rad(xyza[3] - center_yaw);
+      score = std::sqrt(
+        std::max(0.0, center_dist * center_dist + r * r -
+                        2.0 * center_dist * r * std::cos(delta + phase_bias)));
+    }
+    if (score < min_score) {
+      min_score = score;
+      best_xyza = xyza;
     }
   }
-  debug_xyza = Eigen::Vector4d(xyz.x(), xyz.y(), xyz.z(), yaw);
+  return best_xyza;
+}
 
-  auto azim = std::atan2(xyz.y(), xyz.x());
-  auto bullet_traj = tools::Trajectory(bullet_speed, min_dist, xyz.z());
+Eigen::Matrix<double, 2, 1> Planner::aim(const Target & target, double bullet_speed)
+{
+  const Eigen::Vector4d xyza = select_armor(target);
+  debug_xyza = xyza;
+
+  const double min_dist = xyza.head<2>().norm();
+  const auto azim = std::atan2(xyza.y(), xyza.x());
+  auto bullet_traj = tools::Trajectory(bullet_speed, min_dist, xyza.z());
   if (bullet_traj.unsolvable) throw std::runtime_error("Unsolvable bullet trajectory!");
 
   return {tools::limit_rad(azim + yaw_offset_), -bullet_traj.pitch - pitch_offset_};

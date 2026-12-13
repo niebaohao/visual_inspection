@@ -24,6 +24,7 @@ struct SpinFitter
   double single_confirm_uncertainty = 0.0;
   double relative_uncertainty = 1.0;
   double amplitude = 0.0;
+  double mismatch = 0.0;
   unsigned generation = 0;
   Eigen::Matrix2d motion_covariance = Eigen::Matrix2d::Identity();
   // Covariance of {instantaneous omega, mean omega, acceleration} at lock time.
@@ -45,7 +46,7 @@ struct SpinFitter
     single_confirm_uncertainty = keep_single_confirm;
   }
   struct Sample { double time, angle; };
-  std::array<Sample, 96> samples{};
+  std::array<Sample, 160> samples{};
   int count = 0, bad = 0, confirmations = 0;
   double last_seen = -1, last_fit = -1, phase = 0, pending = 0;
   double first_seen = -1, lock_time = -1, last_residual = 0;
@@ -78,15 +79,18 @@ struct SpinFitter
     if (last_seen < 0) first_seen = now;
     phase = last_seen < 0 ? measured_phase : phase + tools::limit_rad(measured_phase - phase);
     last_seen = now;
+    // Up to ~33 history samples/s (preserving full 30 Hz camera resolution while keeping
+    // 200 FPS real-car unlock/mismatch checks frame-rate invariant) and 4-5 searches/s.
+    if (count > 0 && now - samples[count - 1].time < 0.03) return estimate(now);
     if (period > 0) {
       const double t = now - reference, k = 6.2831853071795864769 / period;
       const double predicted = origin + coefficients[0] + coefficients[1] * t +
                                coefficients[2] * std::sin(k * t) + coefficients[3] * std::cos(k * t);
-      bad = std::abs(phase - predicted) > 0.15 ? bad + 1 : 0;
-      if (bad >= 3) { period = 0; confirmations = 0; last_fit = -1; bad = 0; }
+      const double pred_error = std::abs(phase - predicted);
+      mismatch = std::max(std::clamp((pred_error - 0.04) / 0.09, 0.0, 1.0), 0.7 * mismatch);
+      bad = pred_error > 0.13 ? bad + 1 : 0;
+      if (bad >= 3) { period = 0; confirmations = 0; last_fit = -1; bad = 0; mismatch = 0.0; }
     }
-    // At most 20 history samples/s and four frequency searches/s, regardless of camera FPS.
-    if (count > 0 && now - samples[count - 1].time < 0.05) return estimate(now);
     if (count == static_cast<int>(samples.size())) {
       std::move(samples.begin() + 1, samples.end(), samples.begin());
       --count;
@@ -100,12 +104,18 @@ struct SpinFitter
     Eigen::Matrix3d best_covariance3 = Eigen::Matrix3d::Identity();
     Eigen::Vector4d best_coefficients = Eigen::Vector4d::Zero();
     auto candidate = [&](double trial_period) {
-      if (trial_period < 0.5 || trial_period > 4.0) return;
+      if (trial_period < 0.3 || trial_period > 4.0) return;
+      const double max_window = std::max(1.6 * trial_period, 0.55);
       int first = 0;
-      while (first < count - 1 && now - samples[first].time > 1.6 * trial_period) ++first;
+      while (first < count - 1 && now - samples[first].time > max_window) ++first;
       const int n = count - first;
       const int train = std::max(8, std::min(n - 4, static_cast<int>(n * (1.0 - holdout_fraction))));
       if (n < 16 || now - samples[first].time < min_cycles * trial_period) return;
+      double min_angle = samples[first].angle, max_angle = samples[first].angle;
+      for (int j = first + 1; j < count; ++j) {
+        min_angle = std::min(min_angle, samples[j].angle);
+        max_angle = std::max(max_angle, samples[j].angle);
+      }
       const double k = 6.2831853071795864769 / trial_period;
       Eigen::Matrix4d normal = Eigen::Matrix4d::Zero();
       Eigen::Vector4d rhs = Eigen::Vector4d::Zero();
@@ -140,6 +150,8 @@ struct SpinFitter
       const double residual = std::sqrt(harmonic_error / std::max(1, n - train));
       fit = normal.ldlt().solve(rhs);
       const double amplitude = k * std::hypot(fit[2], fit[3]);
+      // Guard against non-rotating targets whose PnP viewing angle drifts during fast translation.
+      if (std::abs(fit[1]) < 0.6 && (max_angle - min_angle) < 0.45) return;
       if (!fit.allFinite() || amplitude < minimum_amplitude || amplitude > 30 || std::abs(fit[1]) > 50) return;
       double uncertainty = 1.0;
       Eigen::Matrix2d motion_covariance = Eigen::Matrix2d::Zero();
@@ -190,8 +202,9 @@ struct SpinFitter
       best_residual = residual;
       best_coefficients = fit;
     };
+    for (double fast_trial : {0.30, 0.35, 0.40, 0.45}) candidate(fast_trial);
     for (int i = 0; i < 15; ++i) candidate(0.5 + 0.25 * i);
-    for (double step : {0.125, 0.0625, 0.015625}) {
+    for (double step : {0.125, 0.0625, 0.03125, 0.015625}) {
       const double center = best_period;
       if (center > 0) { candidate(center - step); candidate(center + step); }
     }
@@ -200,7 +213,7 @@ struct SpinFitter
       // Keep a recent fit while new observations still agree; the residual guard above
       // abandons it immediately when motion changes.
       if (period > 0 && bad == 0 && now - reference < std::min(period, 1.0)) return estimate(now);
-      period = 0; confirmations = 0; return {0, 0, 0};
+      period = 0; confirmations = 0; mismatch = 0.0; return {0, 0, 0};
     }
     confirmations = pending > 0 && std::abs(best_period - pending) < 0.2 * pending ? confirmations + 1 : 1;
     pending = best_period;
@@ -215,6 +228,7 @@ struct SpinFitter
       if (lock_time < 0) lock_time = first_seen >= 0 ? now - first_seen : -1;
       relative_uncertainty = best_uncertainty;
       amplitude = best_amplitude;
+      mismatch = std::clamp((best_residual - 0.04) / 0.09, 0.0, 1.0);
       motion_covariance = best_covariance;
       motion_covariance3 = best_covariance3;
       ++generation;
