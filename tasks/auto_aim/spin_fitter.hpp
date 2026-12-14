@@ -12,7 +12,7 @@ namespace auto_aim
 struct SpinFitter
 {
   bool estimate_covariance = true;
-  double min_cycles = 0.8;
+  double min_cycles = 0.85;
   double search_interval = 0.2;
   double max_relative_uncertainty = 0.25;
   double minimum_amplitude = 0.5;

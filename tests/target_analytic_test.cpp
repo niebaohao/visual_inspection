@@ -170,11 +170,8 @@ int main()
   const auto config_dir = std::filesystem::path(__FILE__).parent_path().parent_path() / "configs";
   auto_aim::Solver solver((config_dir / "sim.yaml").string());
   auto_aim::Tracker default_tracker((config_dir / "sim.yaml").string(), solver);
-  auto_aim::Tracker optimized_tracker((config_dir / "sim_optimized.yaml").string(), solver);
-  require(!default_tracker.spin_optimization_enabled(),
-          "existing simulator config must retain the validated baseline by default");
-  require(optimized_tracker.spin_optimization_enabled(),
-          "explicit optimized profile must enable the tested candidate");
+  require(default_tracker.spin_optimization_enabled(),
+          "default profile must enable the optimized 13-state spin model");
 
   // A1: the fitted instantaneous angular speed must differentiate the fitted curve.
   {

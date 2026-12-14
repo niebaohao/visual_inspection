@@ -72,3 +72,19 @@ sim:
   channel: "default"
   send_period_ms: 20
   max_observation_age: 0.5
+
+# 13 维优化自旋模型：已固化为代码内置默认，本段显式列出当前默认值，可在此覆盖
+spin_model:
+  min_cycles: 0.85
+  search_interval: 0.2
+  max_relative_uncertainty: 0.25
+  minimum_amplitude: 0.5
+  fusion_weight: 0.95
+  fuse_omega: true
+  lock_fusion_weight: 0.8
+  harmonic_omega_q_scale: 0.15
+  integrated_alpha_q: true
+  alpha_q: 25.0
+  mean_q: 0.25
+  holdout_fraction: 0.25
+  single_confirm_uncertainty: 0.0

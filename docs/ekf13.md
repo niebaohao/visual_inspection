@@ -36,10 +36,10 @@ mean_omega' = 0
   - `Planner` 执行两步弹道飞行时间迭代，选板为纯最近水平距离（不再叠加自旋方向相位偏置）；
   - `Planner` 与 `sim_mpc` 的开火门限按小装甲板物理半宽随目标水平距离缩放 `atan(0.068 / d) + 0.003 rad`，并受配置门限封顶；`Planner` 高速放大由 2.5× 收到 1.3×。`sim_mpc` 同时要求真实目标瞄准角与 `plan.fire` 满足条件，避免切板过渡空档误射。
 
-## 3. 配置契约（基线档 vs 优化档）
+## 3. 配置契约（默认即完整态）
 
-- **默认基线配置 `configs/sim.yaml`**：不包含 `spin_model` 段，保持已验证的保守 13 维默认行为（遥测标识 `model = ekf13_analytic`）。
-- **显式优化配置 `configs/sim_optimized.yaml`**：通过 `spin_model` 段启用提前锁定（`min_cycles: 0.85`，双次确认）、瞬时角速度 3 维融合及 Simpson 积分谐波过程噪声（遥测标识 `model = ekf13_opt`）。
+- 13 维优化自旋模型已固化为 `Tracker` 的内置默认：提前锁定（`min_cycles: 0.85`，双次确认）、瞬时角速度 3 维融合、Simpson 积分谐波过程噪声与失配退火对 `configs/sim.yaml` 及实车配置（如 `balance1.yaml`）开箱生效（遥测标识 `model = ekf13_opt`）。
+- 不再保留 `configs/sim_optimized.yaml`；`configs/sim.yaml` 显式列出当前默认 `spin_model` 参数以便覆盖。如确需回到保守基线，可在配置中显式写入 `min_cycles: 1.2`、`search_interval: 0.25`、`max_relative_uncertainty: 0`、`minimum_amplitude: 0.3`、`fusion_weight: 1.0`、`fuse_omega: false`、`harmonic_omega_q_scale: 1.0`、`integrated_alpha_q: false`。
 
 ```yaml
 spin_model:

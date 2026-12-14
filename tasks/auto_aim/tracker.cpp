@@ -27,21 +27,30 @@ Tracker::Tracker(
   omni_target_rank_{static_cast<int>(ArmorPriority::fifth)}
 {
   spin_fit_ = std::make_shared<SpinFit>();
-  // Keep the validated 13-state baseline unless an explicit profile opts in.
-  spin_fit_->min_cycles = 1.2;
-  spin_fit_->search_interval = 0.25;
-  spin_fit_->max_relative_uncertainty = 0;
-  spin_fit_->minimum_amplitude = 0.3;
-  spin_fit_->estimate_covariance = false;
+  // The optimized 13-state spin model is the built-in default; any config may
+  // still override it through the spin_model section.
+  spin_fit_->min_cycles = 0.85;
+  spin_fit_->search_interval = 0.2;
+  spin_fit_->max_relative_uncertainty = 0.25;
+  spin_fit_->minimum_amplitude = 0.5;
+  spin_fit_->estimate_covariance = true;
+  spin_model_config_.omega_q_scale = 0.15;
+  spin_model_config_.integrated_alpha_q = true;
+  spin_model_config_.alpha_q = 25.0;
+  spin_model_config_.mean_q = 0.25;
   auto yaml = YAML::LoadFile(config_path);
   const auto spin = yaml["spin_model"];
   bool lock_weight_configured = false;
+  bool fusion_weight_configured = false;
   if (spin) {
     if (spin["min_cycles"]) spin_fit_->min_cycles = spin["min_cycles"].as<double>();
     if (spin["search_interval"]) spin_fit_->search_interval = spin["search_interval"].as<double>();
     if (spin["max_relative_uncertainty"]) spin_fit_->max_relative_uncertainty = spin["max_relative_uncertainty"].as<double>();
     if (spin["minimum_amplitude"]) spin_fit_->minimum_amplitude = spin["minimum_amplitude"].as<double>();
-    if (spin["fusion_weight"]) spin_fusion_weight_ = spin["fusion_weight"].as<double>();
+    if (spin["fusion_weight"]) {
+      spin_fusion_weight_ = spin["fusion_weight"].as<double>();
+      fusion_weight_configured = true;
+    }
     if (spin["fuse_omega"]) spin_fuse_omega_ = spin["fuse_omega"].as<bool>();
     if (spin["lock_fusion_weight"]) {
       lock_fusion_weight_ = spin["lock_fusion_weight"].as<double>();
@@ -57,7 +66,7 @@ Tracker::Tracker(
     if (spin["alpha_q"]) spin_model_config_.alpha_q = spin["alpha_q"].as<double>();
     if (spin["mean_q"]) spin_model_config_.mean_q = spin["mean_q"].as<double>();
   }
-  if (!lock_weight_configured) lock_fusion_weight_ = spin_fusion_weight_;
+  if (!lock_weight_configured && fusion_weight_configured) lock_fusion_weight_ = spin_fusion_weight_;
   if (!(spin_fit_->min_cycles >= 0.6 && spin_fit_->min_cycles <= 2.0) ||
       !(spin_fit_->search_interval >= 0.05 && spin_fit_->search_interval <= 1.0) ||
       !(spin_fit_->max_relative_uncertainty >= 0 && spin_fit_->max_relative_uncertainty <= 1.0) ||
