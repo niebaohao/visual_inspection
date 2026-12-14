@@ -750,7 +750,7 @@ void Target::update_ypda(const Armor & armor, int id)
   auto delta_angle = tools::limit_rad(armor.ypr_in_world[0] - center_yaw);
   Eigen::VectorXd R_dig{{4e-3,
                          4e-3,
-                         0.5 * std::log(std::abs(delta_angle) + 1) + 0.25,
+                         std::log(std::abs(delta_angle) + 1) + 1.0,
                          std::log(std::abs(armor.ypd_in_world[2]) + 1) / 200 + 9e-2}};
   Eigen::MatrixXd R = R_dig.asDiagonal();
 
@@ -774,12 +774,24 @@ void Target::update_ypda(const Armor & armor, int id)
   Eigen::VectorXd z{{ypd[0], ypd[1], ypd[2], ypr[0]}};
 
   if (!is_switch_ && update_count_ > 3 && name != ArmorName::outpost) {
+    // Only the pure lateral/pitch innovation is used: monocular PnP depth is too
+    // noisy at 4-6 m to decide whether the chassis is accelerating. The threshold
+    // grows with range and two consecutive frames are required before boosting v1.
     const Eigen::VectorXd prior_innovation = z_subtract(z, h(ekf_.x));
     const double dist = std::max(0.5, ypd[2]);
     const double lateral_err = dist * std::hypot(prior_innovation[0], prior_innovation[1]);
-    const double pos_err = std::hypot(lateral_err, 0.4 * std::abs(prior_innovation[2]));
-    const double target_scale = 1.0 + std::clamp((pos_err - 0.022) / 0.012, 0.0, 6.0);
-    translation_maneuver_scale_ = std::max(translation_maneuver_scale_, target_scale);
+    const double thresh = 0.025 + 0.006 * dist;
+    if (lateral_err > thresh) {
+      ++translation_maneuver_streak_;
+      if (translation_maneuver_streak_ >= 2) {
+        const double target_scale = 1.0 + std::clamp((lateral_err - thresh) / 0.012, 0.0, 4.0);
+        translation_maneuver_scale_ = std::max(translation_maneuver_scale_, target_scale);
+      }
+    } else {
+      translation_maneuver_streak_ = 0;
+    }
+  } else {
+    translation_maneuver_streak_ = 0;
   }
 
   ekf_.update(z, H, R, h, z_subtract);

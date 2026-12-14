@@ -336,7 +336,13 @@ int main(int argc, char ** argv)
                   } else if (fire_mode == "auto") {
                     const auto t_state = tracker->state();
                     const bool tracked = (t_state == "tracking" || t_state == "temp_lost");
-                    const double gate_rad = std::max(0.1, fire_gate_deg) * (kPi / 180.0);
+                    // Gate by the physical half-width of a small armor plate at the
+                    // target's horizontal distance; far targets stop firing across gaps.
+                    const Eigen::VectorXd x = target.ekf_x();
+                    const double horizontal_dist = std::max(0.5, std::hypot(x[0], x[2]));
+                    const double physical_half_width = std::atan(0.068 / horizontal_dist) + 0.003;
+                    const double gate_rad =
+                      std::min(std::max(0.1, fire_gate_deg) * (kPi / 180.0), physical_half_width);
                     // Require actual barrel alignment with the target shooting trajectory
                     // (or MPC fire approval) so plate-switch slews do not fire into empty air.
                     do_fire = tracked &&

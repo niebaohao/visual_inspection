@@ -28,8 +28,14 @@ Planner::Planner(const std::string & config_path)
 
 Plan Planner::plan(Target target, double bullet_speed)
 {
-  const double fire_thresh =
-    std::abs(target.ekf_x()[7]) > decision_speed_ ? fire_thresh_ * 2.5 : fire_thresh_;
+  // Fire tolerance follows the physical half-width of a small armor plate at
+  // the target's horizontal distance, so far targets stop firing across the
+  // gaps between plates instead of using one fixed angle at every range.
+  const Eigen::VectorXd x = target.ekf_x();
+  const double horizontal_dist = std::max(0.5, std::hypot(x[0], x[2]));
+  const double physical_half_width = std::atan(0.068 / horizontal_dist) + 0.003;
+  const double speed_factor = std::abs(x[7]) > decision_speed_ ? 1.3 : 1.0;
+  const double fire_thresh = std::min(fire_thresh_ * speed_factor, physical_half_width);
 
   //  Check bullet speed
   if (bullet_speed < 10 || bullet_speed > 30) {
@@ -171,28 +177,12 @@ void Planner::setup_pitch_solver(const std::string & config_path)
 Eigen::Vector4d Planner::select_armor(const Target & target) const
 {
   const auto armor_list = target.armor_xyza_list();
-  const auto & x = target.ekf_x();
-  const double omega = x[7];
-  // Lead plate switching by the ~15 ms firing delay along the spin direction so
-  // shots do not chase an outgoing plate past +45 deg.
-  const bool apply_bias = target.name != ArmorName::outpost && std::abs(omega) > 1.5;
-  const double phase_bias = apply_bias ? std::clamp(omega * 0.015, -0.15, 0.15) : 0.0;
-  const double center_dist = std::hypot(x[0], x[2]);
-  const double center_yaw = std::atan2(x[2], x[0]);
-
   Eigen::Vector4d best_xyza = Eigen::Vector4d::Zero();
-  double min_score = 1e10;
+  double min_dist = 1e10;
   for (const auto & xyza : armor_list) {
-    double score = xyza.head<2>().norm();
-    if (phase_bias != 0.0 && center_dist > 1e-3) {
-      const double r = std::hypot(x[0] - xyza[0], x[2] - xyza[1]);
-      const double delta = tools::limit_rad(xyza[3] - center_yaw);
-      score = std::sqrt(
-        std::max(0.0, center_dist * center_dist + r * r -
-                        2.0 * center_dist * r * std::cos(delta + phase_bias)));
-    }
-    if (score < min_score) {
-      min_score = score;
+    const double dist = xyza.head<2>().norm();
+    if (dist < min_dist) {
+      min_dist = dist;
       best_xyza = xyza;
     }
   }

@@ -157,6 +157,7 @@ private:
   double spin_period_ = 0.0;  ///< Learned from observations; zero means no reliable periodic fit.
   double harmonic_mismatch_ = 0.0;  ///< [0, 1] anneals omega noise back to 1.0 on multi-sine/jumps.
   double translation_maneuver_scale_ = 1.0;  ///< Boosts linear process noise during chassis acceleration.
+  int translation_maneuver_streak_ = 0;  ///< Consecutive frames above the lateral maneuver threshold.
   SpinModelConfig spin_model_config_;  ///< Periodic process-noise options; defaults keep the baseline.
   /**
    * @brief 传统目标的专用观测更新步骤，使用装甲板极坐标 (yaw, pitch, distance, angle) 来做观测反馈
