@@ -29,3 +29,7 @@ tools/serial_waveform_demo.png
 *.log
 /push_code.bat
 /push_code.ps1
+
+# Local debug and deployment notes
+/kernel.errors.txt
+/工程更改与部署记录.txt
