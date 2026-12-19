@@ -66,6 +66,10 @@ int main(int argc, char * argv[])
   const bool control_trace = trace_setting != nullptr && std::string(trace_setting) == "1";
   if (control_trace) tools::logger()->info("[ControlTrace] enabled; reports at most once per second");
 
+  const char * plotter_env = std::getenv("SP_PLOTTER_UDP");
+  const bool ekf_plot_enabled = plotter_env != nullptr && plotter_env[0] != '\0';
+  const auto ekf_t0 = std::chrono::steady_clock::now();
+
   tools::Exiter exiter;
   tools::Plotter plotter;
   // tools::Recorder recorder;
@@ -212,6 +216,40 @@ int main(int argc, char * argv[])
       if (!targets.empty()) {
         target_queue.push(targets.front());
         auto & target = targets.front();
+        if (ekf_plot_enabled) {
+          const auto ekf_x = target.ekf_x();
+          const auto xyza_list = target.armor_xyza_list();
+          Eigen::Vector4d pred(ekf_x[0], ekf_x[2], ekf_x[4], ekf_x[6]);
+          if (target.last_id >= 0 && static_cast<std::size_t>(target.last_id) < xyza_list.size()) {
+            pred = xyza_list[static_cast<std::size_t>(target.last_id)];
+          }
+          nlohmann::json ekf_data;
+          ekf_data["t"] = tools::delta_time(t, ekf_t0);
+          ekf_data["w"] = ekf_x[7];
+          ekf_data["jumped"] = (target.jumped || target.is_switch()) ? 1 : 0;
+          ekf_data["armor_id"] = target.last_id;
+          ekf_data["pred_x"] = pred[0];
+          ekf_data["pred_y"] = pred[1];
+          ekf_data["pred_z"] = pred[2];
+          ekf_data["pred_yaw"] = pred[3];
+          const auto_aim::Armor * matched = nullptr;
+          double best_dist = 1e9;
+          for (const auto & armor : armors) {
+            if (armor.name != target.name) continue;
+            double d = (armor.xyz_in_world - pred.head<3>()).norm();
+            if (d < best_dist) {
+              best_dist = d;
+              matched = &armor;
+            }
+          }
+          if (matched != nullptr) {
+            ekf_data["meas_x"] = matched->xyz_in_world[0];
+            ekf_data["meas_y"] = matched->xyz_in_world[1];
+            ekf_data["meas_z"] = matched->xyz_in_world[2];
+            ekf_data["meas_yaw"] = matched->ypr_in_world[0];
+          }
+          plotter.plot(ekf_data);
+        }
         // if (target.ekf().data.find("nis") != target.ekf().data.end()) {
         //   tools::logger()->info(
         //     "NIS: {:.2f} Failures: {:.2f}", target.ekf().data.at("nis"),
