@@ -2,8 +2,10 @@
 #define AUTO_AIM__TRACKER_HPP
 
 #include <Eigen/Dense>
+#include <array>
 #include <chrono>
 #include <list>
+#include <memory>
 #include <string>
 
 #include "armor.hpp"
@@ -22,6 +24,10 @@ public:
 
   std::string state() const;
 
+  // {period, first lock time, confirmations, residual, relative uncertainty, amplitude, generation}
+  std::array<double, 7> spin_fit_info() const;
+  bool spin_optimization_enabled() const { return spin_optimization_enabled_; }
+
   std::list<Target> track(
     std::list<Armor> & armors, std::chrono::steady_clock::time_point t,
     bool use_enemy_color = true);
@@ -31,6 +37,7 @@ public:
     std::chrono::steady_clock::time_point t, bool use_enemy_color = true);
 
   void set_enemy_color(Color color) { enemy_color_ = color; }
+  Color enemy_color() const { return enemy_color_; }
 
 private:
   Solver & solver_;
@@ -41,6 +48,15 @@ private:
   int temp_lost_count_;
   int outpost_max_temp_lost_count_;
   int normal_temp_lost_count_;
+  double max_track_dt_ = 0.1;
+  struct SpinFit;
+  double spin_fusion_weight_ = 0.95;
+  double lock_fusion_weight_ = 0.8;
+  bool spin_fuse_omega_ = true;
+  SpinModelConfig spin_model_config_{};  // optimized defaults are set in the constructor
+  bool spin_optimization_enabled_ = false;
+  unsigned last_fused_generation_ = 0;
+  std::shared_ptr<SpinFit> spin_fit_;  // History stays in Tracker, never copied into MPC targets.
   std::string state_, pre_state_;
   Target target_;
   std::chrono::steady_clock::time_point last_timestamp_;

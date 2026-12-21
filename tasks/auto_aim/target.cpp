@@ -1,4 +1,5 @@
 #include "target.hpp"
+#include "spin_transition.hpp"
 
 #include <algorithm>
 #include <array>
@@ -6,6 +7,7 @@
 #include <functional>
 #include <limits>
 #include <numeric>
+#include <stdexcept>
 
 #include "tools/logger.hpp"
 #include "tools/math_tools.hpp"
@@ -231,6 +233,46 @@ OutpostPrimaryDecision choose_outpost_primary_slot(
   decision.rule = 6; // keep_prev_step_not_visible
   return decision;
 }
+
+// Discrete process noise for the closed rotation subspace {theta, omega, alpha,
+// mean_omega}: noise enters only through alpha and mean_omega and is propagated
+// by the exact transition, so cross terms stay physically consistent.
+Eigen::Matrix4d harmonic_process_noise(double dt, double period, double q_alpha, double q_mean)
+{
+  struct Cache
+  {
+    double dt = -1.0, period = 0.0, q_alpha = 0.0, q_mean = 0.0;
+    Eigen::Matrix4d Q = Eigen::Matrix4d::Zero();
+  };
+  static thread_local Cache cache;
+  const double T = std::abs(dt);
+  if (cache.dt == T && cache.period == period && cache.q_alpha == q_alpha &&
+      cache.q_mean == q_mean) return cache.Q;
+
+  Eigen::Matrix4d Qc = Eigen::Matrix4d::Zero();
+  Qc(2, 2) = q_alpha;
+  Qc(3, 3) = q_mean;
+  static constexpr int idx[4] = {6, 7, 11, 12};
+  constexpr int kSteps = 8;  // composite Simpson, even number of intervals
+  auto sample = [&](double tau) {
+    const Eigen::Matrix<double, 13, 13> F = spin_transition(tau, period);
+    Eigen::Matrix4d Fr;
+    for (int r = 0; r < 4; ++r)
+      for (int c = 0; c < 4; ++c) Fr(r, c) = F(idx[r], idx[c]);
+    return Eigen::Matrix4d(Fr * Qc * Fr.transpose());
+  };
+  Eigen::Matrix4d integral = sample(0.0) + sample(T);
+  for (int i = 1; i < kSteps; ++i) {
+    const double weight = (i % 2 == 0) ? 2.0 : 4.0;
+    integral += weight * sample(T * i / kSteps);
+  }
+  cache.dt = T;
+  cache.period = period;
+  cache.q_alpha = q_alpha;
+  cache.q_mean = q_mean;
+  cache.Q = (T / (3.0 * kSteps)) * integral;
+  return cache.Q;
+}
 } // namespace
 
 Target::Target(
@@ -256,14 +298,20 @@ Target::Target(
   const auto center_y = xyz[1] + r * std::sin(ypr[0]);
   const auto center_z = xyz[2];
 
-  // x vx y vy z vz a w r l h
-  Eigen::VectorXd x0{{center_x, 0, center_y, 0, center_z, 0, ypr[0], 0, r, 0, 0}};
+  // x vx y vy z vz theta omega r dr dh alpha mean_omega
+  Eigen::VectorXd x0{{center_x, 0, center_y, 0, center_z, 0, ypr[0], 0, r, 0, 0, 0, 0}};
   if (name == ArmorName::outpost && armor_num_ == 3)
   {
     // For outpost: x4 is middle plate height baseline, x9/x10 are low/high offsets.
     x0[9] = -0.10;
     x0[10] = 0.10;
   }
+  if (P0_dig.size() == 11) {
+    P0_dig.conservativeResize(13);
+    P0_dig[11] = 100.0;
+    P0_dig[12] = 25.0;
+  }
+  if (P0_dig.size() != 13) throw std::invalid_argument("Target requires 13 covariance entries");
   Eigen::MatrixXd P0 = P0_dig.asDiagonal();
 
   auto x_add = [](const Eigen::VectorXd & a, const Eigen::VectorXd & b) -> Eigen::VectorXd {
@@ -275,19 +323,101 @@ Target::Target(
   ekf_ = tools::ExtendedKalmanFilter(x0, P0, x_add);
 }
 
-Target::Target(double x, double vyaw, double radius, double h) : armor_num_(4)
+Target::Target(double x, double vyaw, double radius, double h)
+: name(ArmorName::three), armor_type(ArmorType::small), priority(ArmorPriority::fifth),
+  jumped(false), last_id(0), armor_num_(4), switch_count_(0), update_count_(0),
+  is_switch_(false), is_converged_(false)
 {
-  Eigen::VectorXd x0{{x, 0, 0, 0, 0, 0, 0, vyaw, radius, 0, h}};
-  Eigen::VectorXd P0_dig{{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}};
-  Eigen::MatrixXd P0 = P0_dig.asDiagonal();
-
+  Eigen::VectorXd x0{{x, 0, 0, 0, 0, 0, 0, vyaw, radius, 0, h, 0, vyaw}};
   auto x_add = [](const Eigen::VectorXd & a, const Eigen::VectorXd & b) -> Eigen::VectorXd {
     Eigen::VectorXd c = a + b;
     c[6] = tools::limit_rad(c[6]);
     return c;
   };
+  ekf_ = tools::ExtendedKalmanFilter(x0, Eigen::MatrixXd::Zero(13, 13), x_add);
+}
 
-  ekf_ = tools::ExtendedKalmanFilter(x0, P0, x_add);
+void Target::set_spin_motion(double period, double mean_speed, double acceleration)
+{
+  if (name == ArmorName::outpost || !std::isfinite(period) || period <= 0.2 ||
+      !std::isfinite(mean_speed) || !std::isfinite(acceleration)) period = 0.0;
+  const bool was_periodic = spin_period_ > 0.2;
+  const bool now_periodic = period > 0.2;
+  const bool changed = was_periodic && now_periodic &&
+    std::abs(period - spin_period_) > 0.25 * spin_period_;
+  if (was_periodic != now_periodic || changed) {
+    // The fitted trajectory is an initializer, never a per-frame overwrite of
+    // EKF states. Decouple its uncertainty when changing motion models.
+    ekf_.x[11] = now_periodic ? std::clamp(acceleration, -50.0, 50.0) : 0.0;
+    ekf_.x[12] = now_periodic ? mean_speed : ekf_.x[7];
+    for (int i : {11, 12}) {
+      ekf_.P.row(i).setZero();
+      ekf_.P.col(i).setZero();
+    }
+    ekf_.P(11, 11) = 100.0;
+    ekf_.P(12, 12) = 25.0;
+  }
+  if (!now_periodic) harmonic_mismatch_ = 0.0;
+  spin_period_ = period;
+}
+
+bool Target::fuse_spin_motion(double mean_speed, double acceleration,
+                              const Eigen::Matrix2d & covariance, double prior_weight)
+{
+  if (name == ArmorName::outpost || spin_period_ <= 0.2 || prior_weight >= 1.0 ||
+      prior_weight < 0.8 || !std::isfinite(mean_speed) || !std::isfinite(acceleration) ||
+      !covariance.allFinite()) return false;
+  Eigen::Matrix<double, 2, 13> H = Eigen::Matrix<double, 2, 13>::Zero();
+  H(0,12) = H(1,11) = 1.0;
+  Eigen::Matrix2d R = 0.5 * (covariance + covariance.transpose());
+  R(0,0) += 0.25;  // mean speed floor: (0.5 rad/s)^2
+  R(1,1) += 9.0;   // acceleration floor: (3 rad/s^2)^2
+  if (!R.ldlt().isPositive()) return false;
+  const Eigen::Vector2d observation(mean_speed, std::clamp(acceleration, -50.0, 50.0));
+  const Eigen::Vector2d innovation = observation - H * ekf_.x;
+  const Eigen::Matrix2d innovation_covariance = H * ekf_.P * H.transpose() + R;
+  const auto gate = innovation_covariance.ldlt();
+  if (!gate.isPositive() || innovation.dot(gate.solve(innovation)) > 9.21) return false;
+  const Eigen::Matrix2d effective_R = R * (prior_weight / (1.0-prior_weight));
+  const Eigen::Matrix2d S = H * ekf_.P * H.transpose() + effective_R;
+  const Eigen::MatrixXd K = S.ldlt().solve(H * ekf_.P).transpose();
+  const Eigen::MatrixXd I_KH = Eigen::MatrixXd::Identity(13,13) - K * H;
+  const Eigen::MatrixXd P = (I_KH * ekf_.P * I_KH.transpose() + K * effective_R * K.transpose()) / prior_weight;
+  ekf_.x += K * innovation;
+  ekf_.x[6] = tools::limit_rad(ekf_.x[6]);
+  ekf_.P = 0.5 * (P + P.transpose());
+  return true;
+}
+
+bool Target::fuse_spin_motion(const Eigen::Vector3d & measurement,
+                              const Eigen::Matrix3d & covariance, double prior_weight)
+{
+  if (name == ArmorName::outpost || spin_period_ <= 0.2 || prior_weight >= 1.0 ||
+      prior_weight < 0.5 || !measurement.allFinite() || !covariance.allFinite()) return false;
+  Eigen::Matrix<double, 3, 13> H = Eigen::Matrix<double, 3, 13>::Zero();
+  H(0, 7) = 1.0;   // instantaneous angular speed
+  H(1, 12) = 1.0;  // mean angular speed
+  H(2, 11) = 1.0;  // angular acceleration
+  Eigen::Matrix3d R = 0.5 * (covariance + covariance.transpose());
+  R(0,0) += 0.25;  // speed floor: (0.5 rad/s)^2
+  R(1,1) += 0.25;
+  R(2,2) += 9.0;   // acceleration floor: (3 rad/s^2)^2
+  if (!R.ldlt().isPositive()) return false;
+  Eigen::Vector3d observation = measurement;
+  observation[2] = std::clamp(observation[2], -50.0, 50.0);
+  const Eigen::Vector3d innovation = observation - H * ekf_.x;
+  const Eigen::Matrix3d innovation_covariance = H * ekf_.P * H.transpose() + R;
+  const auto gate = innovation_covariance.ldlt();
+  if (!gate.isPositive() || innovation.dot(gate.solve(innovation)) > 11.34) return false;  // 3 dof, 99%
+  const Eigen::Matrix3d effective_R = R * (prior_weight / (1.0-prior_weight));
+  const Eigen::Matrix3d S = H * ekf_.P * H.transpose() + effective_R;
+  const Eigen::MatrixXd K = S.ldlt().solve(H * ekf_.P).transpose();
+  const Eigen::MatrixXd I_KH = Eigen::MatrixXd::Identity(13,13) - K * H;
+  const Eigen::MatrixXd P = (I_KH * ekf_.P * I_KH.transpose() + K * effective_R * K.transpose()) / prior_weight;
+  ekf_.x += K * innovation;
+  ekf_.x[6] = tools::limit_rad(ekf_.x[6]);
+  ekf_.P = 0.5 * (P + P.transpose());
+  return true;
 }
 
 void Target::predict(std::chrono::steady_clock::time_point t)
@@ -303,63 +433,58 @@ void Target::predict(std::chrono::steady_clock::time_point t)
  */
 void Target::predict(double dt)
 {
-  // clang-format off
-  Eigen::MatrixXd F{
-    {1, dt,  0,  0,  0,  0,  0,  0,  0,  0,  0},
-    {0,  1,  0,  0,  0,  0,  0,  0,  0,  0,  0},
-    {0,  0,  1, dt,  0,  0,  0,  0,  0,  0,  0},
-    {0,  0,  0,  1,  0,  0,  0,  0,  0,  0,  0},
-    {0,  0,  0,  0,  1, dt,  0,  0,  0,  0,  0},
-    {0,  0,  0,  0,  0,  1,  0,  0,  0,  0,  0},
-    {0,  0,  0,  0,  0,  0,  1, dt,  0,  0,  0},
-    {0,  0,  0,  0,  0,  0,  0,  1,  0,  0,  0},
-    {0,  0,  0,  0,  0,  0,  0,  0,  1,  0,  0},
-    {0,  0,  0,  0,  0,  0,  0,  0,  0,  1,  0},
-    {0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  1}
-  };
-  // clang-format on
-
-  double v1 = 100;
-  double v2 = 200;
-  if (name == ArmorName::outpost)
-  {
-    v1 = 10;
-    v2 = 100;
+  const bool harmonic = name != ArmorName::outpost && spin_period_ > 0.2;
+  const auto F = spin_transition(dt, harmonic ? spin_period_ : 0.0);
+  Eigen::MatrixXd Q = Eigen::MatrixXd::Zero(13, 13);
+  const double t_abs = std::abs(dt);
+  const double a = std::pow(t_abs, 4) / 4.0;
+  const double b = std::pow(t_abs, 3) / 2.0;
+  const double c = t_abs * t_abs;
+  const double base_v1 = name == ArmorName::outpost ? 10.0 : 100.0;
+  const double v1 = base_v1 * (dt > 0.0 ? translation_maneuver_scale_ : 1.0);
+  if (dt > 0.0 && translation_maneuver_scale_ > 1.0) {
+    translation_maneuver_scale_ =
+      1.0 + std::exp(-dt / 0.15) * (translation_maneuver_scale_ - 1.0);
   }
-
-  const auto a = dt * dt * dt * dt / 4;
-  const auto b = dt * dt * dt / 2;
-  const auto c = dt * dt;
-
-  // clang-format off
-  Eigen::MatrixXd Q{
-    {a * v1, b * v1,      0,      0,      0,      0,      0,      0, 0, 0, 0},
-    {b * v1, c * v1,      0,      0,      0,      0,      0,      0, 0, 0, 0},
-    {     0,      0, a * v1, b * v1,      0,      0,      0,      0, 0, 0, 0},
-    {     0,      0, b * v1, c * v1,      0,      0,      0,      0, 0, 0, 0},
-    {     0,      0,      0,      0, a * v1, b * v1,      0,      0, 0, 0, 0},
-    {     0,      0,      0,      0, b * v1, c * v1,      0,      0, 0, 0, 0},
-    {     0,      0,      0,      0,      0,      0, a * v2, b * v2, 0, 0, 0},
-    {     0,      0,      0,      0,      0,      0, b * v2, c * v2, 0, 0, 0},
-    {     0,      0,      0,      0,      0,      0,      0,      0, 0, 0, 0},
-    {     0,      0,      0,      0,      0,      0,      0,      0, 0, 0, 0},
-    {     0,      0,      0,      0,      0,      0,      0,      0, 0, 0, 0}
-  };
-  // clang-format on
-
-  auto f = [&](const Eigen::VectorXd & x) -> Eigen::VectorXd {
-    Eigen::VectorXd x_prior = F * x;
-    x_prior[6] = tools::limit_rad(x_prior[6]);
-    return x_prior;
-  };
-
-  // Outpost angular velocity clamp after convergence.
-  if (this->convergened() && this->name == ArmorName::outpost && std::abs(this->ekf_.x[7]) > 2)
-  {
-    this->ekf_.x[7] = this->ekf_.x[7] > 0 ? 2.51 : -2.51;
+  const double v2 = name == ArmorName::outpost ? 100.0 : 200.0;
+  for (int pos : {0, 2, 4, 6}) {
+    const double variance = pos == 6 ? v2 : v1;
+    Q(pos, pos) = a * variance;
+    Q(pos, pos + 1) = Q(pos + 1, pos) = b * variance;
+    Q(pos + 1, pos + 1) = c * variance;
   }
-
-  ekf_.predict(F, Q, f);
+  if (harmonic) {
+    // The harmonic transition constrains theta/omega through alpha, so an
+    // independent large random walk on theta/omega would let PnP switches leak
+    // into the phase. Scale that block while single-frequency tracking agrees,
+    // and anneal back toward 1.0 when multi-sine/step mismatch appears.
+    const double base_scale = spin_model_config_.omega_q_scale;
+    const double omega_scale = base_scale + (1.0 - base_scale) * harmonic_mismatch_;
+    if (omega_scale != 1.0) {
+      for (int r : {6, 7})
+        for (int c : {6, 7}) Q(r, c) *= omega_scale;
+    }
+    if (spin_model_config_.integrated_alpha_q) {
+      const Eigen::Matrix4d Q_spin = harmonic_process_noise(
+        dt, spin_period_, spin_model_config_.alpha_q, spin_model_config_.mean_q);
+      static constexpr int idx[4] = {6, 7, 11, 12};
+      for (int r = 0; r < 4; ++r)
+        for (int c = 0; c < 4; ++c) Q(idx[r], idx[c]) += Q_spin(r, c);
+    } else {
+      Q(11, 11) = spin_model_config_.alpha_q * t_abs;
+      Q(12, 12) = spin_model_config_.mean_q * t_abs;
+    }
+  }
+  if (convergened() && name == ArmorName::outpost && std::abs(ekf_.x[7]) > 2.0) {
+    ekf_.x[7] = ekf_.x[7] > 0 ? 2.51 : -2.51;
+  }
+  // The same exact transition propagates state AND covariance. In particular,
+  // negative MPC steps use its inverse, with no prediction-only phase overlay.
+  ekf_.predict(F, Q, [&](const Eigen::VectorXd & x) -> Eigen::VectorXd {
+    Eigen::VectorXd predicted = F * x;
+    predicted[6] = tools::limit_rad(predicted[6]);
+    return predicted;
+  });
 }
 
 void Target::update(const Armor & armor)
@@ -625,7 +750,7 @@ void Target::update_ypda(const Armor & armor, int id)
   auto delta_angle = tools::limit_rad(armor.ypr_in_world[0] - center_yaw);
   Eigen::VectorXd R_dig{{4e-3,
                          4e-3,
-                         std::log(std::abs(delta_angle) + 1) + 1,
+                         std::log(std::abs(delta_angle) + 1) + 1.0,
                          std::log(std::abs(armor.ypd_in_world[2]) + 1) / 200 + 9e-2}};
   Eigen::MatrixXd R = R_dig.asDiagonal();
 
@@ -647,6 +772,27 @@ void Target::update_ypda(const Armor & armor, int id)
   const Eigen::VectorXd & ypd = armor.ypd_in_world;
   const Eigen::VectorXd & ypr = armor.ypr_in_world;
   Eigen::VectorXd z{{ypd[0], ypd[1], ypd[2], ypr[0]}};
+
+  if (!is_switch_ && update_count_ > 3 && name != ArmorName::outpost) {
+    // Only the pure lateral/pitch innovation is used: monocular PnP depth is too
+    // noisy at 4-6 m to decide whether the chassis is accelerating. The threshold
+    // grows with range and two consecutive frames are required before boosting v1.
+    const Eigen::VectorXd prior_innovation = z_subtract(z, h(ekf_.x));
+    const double dist = std::max(0.5, ypd[2]);
+    const double lateral_err = dist * std::hypot(prior_innovation[0], prior_innovation[1]);
+    const double thresh = 0.025 + 0.006 * dist;
+    if (lateral_err > thresh) {
+      ++translation_maneuver_streak_;
+      if (translation_maneuver_streak_ >= 2) {
+        const double target_scale = 1.0 + std::clamp((lateral_err - thresh) / 0.012, 0.0, 4.0);
+        translation_maneuver_scale_ = std::max(translation_maneuver_scale_, target_scale);
+      }
+    } else {
+      translation_maneuver_streak_ = 0;
+    }
+  } else {
+    translation_maneuver_streak_ = 0;
+  }
 
   ekf_.update(z, H, R, h, z_subtract);
 }
@@ -769,6 +915,8 @@ Eigen::MatrixXd Target::h_jacobian(const Eigen::VectorXd & x, int id) const
       {0, 0, 0, 0, 0, 0,     1, 0,     0,      0,       0}
     };
     // clang-format on
+    H_armor_xyza.conservativeResize(4, 13);
+    H_armor_xyza.rightCols(2).setZero();
 
     Eigen::VectorXd armor_xyz = h_armor_xyz(x, id);
     Eigen::MatrixXd H_armor_ypd = tools::xyz2ypd_jacobian(armor_xyz);
@@ -802,6 +950,8 @@ Eigen::MatrixXd Target::h_jacobian(const Eigen::VectorXd & x, int id) const
     {0, 0, 0, 0, 0, 0,     1, 0,     0,     0,     0}
   };
   // clang-format on
+  H_armor_xyza.conservativeResize(4, 13);
+  H_armor_xyza.rightCols(2).setZero();
 
   Eigen::VectorXd armor_xyz = h_armor_xyz(x, id);
   Eigen::MatrixXd H_armor_ypd = tools::xyz2ypd_jacobian(armor_xyz);

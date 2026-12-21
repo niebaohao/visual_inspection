@@ -2,6 +2,8 @@
 #define AUTO_AIM__TARGET_HPP
 
 #include <Eigen/Dense>
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <string>
 #include <vector>
@@ -11,6 +13,16 @@
 
 namespace auto_aim
 {
+
+// Options for the periodic harmonic-oscillator process noise. Defaults keep the
+// validated 13-state baseline unchanged.
+struct SpinModelConfig
+{
+  double omega_q_scale = 1.0;       ///< Scale of the independent theta/omega noise.
+  bool integrated_alpha_q = false;  ///< Inject noise through alpha/mean and integrate it.
+  double alpha_q = 25.0;            ///< Continuous white-noise density on alpha.
+  double mean_q = 0.25;             ///< Random-walk density on mean angular velocity.
+};
 
 /**
  * @brief 目标类，包装了EKF（扩展卡尔曼滤波）以对特定装甲板目标的 3D 运动状态（位置、速度、偏航角等）进行估计
@@ -82,6 +94,22 @@ public:
 
   void set_nis_soft_gate_config(const tools::NisSoftGateConfig & config);
 
+  // A new fit initializes alpha/mean once; subsequent observations estimate all 13 states.
+  // period=0 keeps constant-rate prediction.
+  void set_spin_motion(double period, double mean_speed, double acceleration);
+  // Covariance intersection: the fit and EKF share observations, so do not
+  // treat a repeated fit as an independent sensor measurement.
+  bool fuse_spin_motion(double mean_speed, double acceleration,
+                        const Eigen::Matrix2d & covariance, double prior_weight = 0.95);
+  // Same covariance-intersection update for the fitted motion
+  // {instantaneous omega, mean omega, angular acceleration}. The instantaneous
+  // term is what a constant-rate model cannot recover at lock time.
+  bool fuse_spin_motion(const Eigen::Vector3d & measurement,
+                        const Eigen::Matrix3d & covariance, double prior_weight = 0.95);
+  void set_spin_model_config(const SpinModelConfig & config) { spin_model_config_ = config; }
+  void set_harmonic_mismatch(double mismatch) { harmonic_mismatch_ = std::clamp(mismatch, 0.0, 1.0); }
+  double spin_period() const { return spin_period_; }
+
   /**
    * @brief 获取目标的多个装甲板在世界坐标系下空间位置的三维预期估计信息
    * @return 每个装甲板的 (X, Y, Z, yaw) 包含在 Vector4d 组成的数组中
@@ -126,6 +154,11 @@ private:
   tools::ExtendedKalmanFilter ekf_;       ///< 核心卡尔曼滤波器实例
   std::chrono::steady_clock::time_point t_; ///< 内部记录的最近一次处理的时间戳用于算dt
 
+  double spin_period_ = 0.0;  ///< Learned from observations; zero means no reliable periodic fit.
+  double harmonic_mismatch_ = 0.0;  ///< [0, 1] anneals omega noise back to 1.0 on multi-sine/jumps.
+  double translation_maneuver_scale_ = 1.0;  ///< Boosts linear process noise during chassis acceleration.
+  int translation_maneuver_streak_ = 0;  ///< Consecutive frames above the lateral maneuver threshold.
+  SpinModelConfig spin_model_config_;  ///< Periodic process-noise options; defaults keep the baseline.
   /**
    * @brief 传统目标的专用观测更新步骤，使用装甲板极坐标 (yaw, pitch, distance, angle) 来做观测反馈
    * @param armor 最新观测到的单块最优装甲板对象

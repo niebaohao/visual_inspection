@@ -1,5 +1,7 @@
 #include "planner.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <vector>
 
 #include "tools/math_tools.hpp"
@@ -26,37 +28,53 @@ Planner::Planner(const std::string & config_path)
 
 Plan Planner::plan(Target target, double bullet_speed)
 {
-  const double fire_thresh =
-    std::abs(target.ekf_x()[7]) > decision_speed_ ? fire_thresh_ * 2.5 : fire_thresh_;
+  // Fire tolerance follows the physical half-width of a small armor plate at
+  // the target's horizontal distance, so far targets stop firing across the
+  // gaps between plates instead of using one fixed angle at every range.
+  const Eigen::VectorXd x = target.ekf_x();
+  const double horizontal_dist = std::max(0.5, std::hypot(x[0], x[2]));
+  const double physical_half_width = std::atan(0.068 / horizontal_dist) + 0.003;
+  const double speed_factor = std::abs(x[7]) > decision_speed_ ? 1.3 : 1.0;
+  const double fire_thresh = std::min(fire_thresh_ * speed_factor, physical_half_width);
 
   //  Check bullet speed
   if (bullet_speed < 10 || bullet_speed > 30) {
     bullet_speed = 22;
   }
   // bullet_speed =12.0;
-  // 1. Predict fly_time
-  Eigen::Vector3d xyz;
-  auto min_dist = 1e10;
-  for (auto & xyza : target.armor_xyza_list()) {
-    auto dist = xyza.head<2>().norm();
-    if (dist < min_dist) {
-      min_dist = dist;
-      xyz = xyza.head<3>();
-    }
+  // 1. Predict fly_time (two-step fixed-point iteration for moving/spinning targets)
+  const Eigen::Vector4d xyza0 = select_armor(target);
+  auto bullet_traj = tools::Trajectory(bullet_speed, xyza0.head<2>().norm(), xyza0.z());
+  if (bullet_traj.unsolvable) {
+    tools::logger()->warn("Unsolvable target {:.2f}: initial trajectory", bullet_speed);
+    return {false};
   }
-  auto bullet_traj = tools::Trajectory(bullet_speed, min_dist, xyz.z());
-  target.predict(bullet_traj.fly_time);
+  const double fly_time0 = bullet_traj.fly_time;
+  target.predict(fly_time0);
+  const Eigen::Vector4d xyza1 = select_armor(target);
+  const auto refined_traj = tools::Trajectory(bullet_speed, xyza1.head<2>().norm(), xyza1.z());
+  if (!refined_traj.unsolvable) {
+    target.predict(refined_traj.fly_time - fly_time0);
+  }
 
   // 2. Get trajectory
   double yaw0;
   Trajectory traj;
+  // aim() 在这里记录的 debug_xyza 就是“弹丸命中时刻”的瞄准装甲板位姿；
+  // get_trajectory() 为了让 MPC 有半个预测窗的前瞻，会继续把目标预测到命中时刻之后
+  // HALF_HORIZON * DT（0.5 s）并不断覆盖 debug_xyza。若不恢复，调试图里的红框
+  // （预测瞄准点）就会比真实瞄准点超前 0.5 s 的目标位移，看上去“预测框超前”。
+  std::optional<Eigen::Vector4d> impact_xyza;
   try {
     yaw0 = aim(target, bullet_speed)(0);
+    impact_xyza = debug_xyza;
     traj = get_trajectory(target, yaw0, bullet_speed);
   } catch (const std::exception & e) {
-    tools::logger()->warn("Unsolvable target {:.2f}", bullet_speed);
+    if (impact_xyza.has_value()) debug_xyza = impact_xyza.value();
+    tools::logger()->warn("Unsolvable target {:.2f}: {}", bullet_speed, e.what());
     return {false};
   }
+  debug_xyza = impact_xyza.value();
 
   // 3. Solve yaw
   Eigen::VectorXd x0(2);
@@ -156,24 +174,29 @@ void Planner::setup_pitch_solver(const std::string & config_path)
   pitch_solver_->settings->max_iter = 10;
 }
 
-Eigen::Matrix<double, 2, 1> Planner::aim(const Target & target, double bullet_speed)
+Eigen::Vector4d Planner::select_armor(const Target & target) const
 {
-  Eigen::Vector3d xyz;
-  double yaw;
-  auto min_dist = 1e10;
-
-  for (auto & xyza : target.armor_xyza_list()) {
-    auto dist = xyza.head<2>().norm();
+  const auto armor_list = target.armor_xyza_list();
+  Eigen::Vector4d best_xyza = Eigen::Vector4d::Zero();
+  double min_dist = 1e10;
+  for (const auto & xyza : armor_list) {
+    const double dist = xyza.head<2>().norm();
     if (dist < min_dist) {
       min_dist = dist;
-      xyz = xyza.head<3>();
-      yaw = xyza[3];
+      best_xyza = xyza;
     }
   }
-  debug_xyza = Eigen::Vector4d(xyz.x(), xyz.y(), xyz.z(), yaw);
+  return best_xyza;
+}
 
-  auto azim = std::atan2(xyz.y(), xyz.x());
-  auto bullet_traj = tools::Trajectory(bullet_speed, min_dist, xyz.z());
+Eigen::Matrix<double, 2, 1> Planner::aim(const Target & target, double bullet_speed)
+{
+  const Eigen::Vector4d xyza = select_armor(target);
+  debug_xyza = xyza;
+
+  const double min_dist = xyza.head<2>().norm();
+  const auto azim = std::atan2(xyza.y(), xyza.x());
+  auto bullet_traj = tools::Trajectory(bullet_speed, min_dist, xyza.z());
   if (bullet_traj.unsolvable) throw std::runtime_error("Unsolvable bullet trajectory!");
 
   return {tools::limit_rad(azim + yaw_offset_), -bullet_traj.pitch - pitch_offset_};
@@ -186,7 +209,7 @@ Trajectory Planner::get_trajectory(Target & target, double yaw0, double bullet_s
   target.predict(-DT * (HALF_HORIZON + 1));
   auto yaw_pitch_last = aim(target, bullet_speed);
 
-  target.predict(DT);  // [0] = -HALF_HORIZON * DT -> [HHALF_HORIZON] = 0
+  target.predict(DT);  // [0] = -HALF_HORIZON * DT -> [HALF_HORIZON] = 0
   auto yaw_pitch = aim(target, bullet_speed);
 
   for (int i = 0; i < HORIZON; i++) {
@@ -204,5 +227,4 @@ Trajectory Planner::get_trajectory(Target & target, double yaw0, double bullet_s
 
   return traj;
 }
-
 }  // namespace auto_aim
