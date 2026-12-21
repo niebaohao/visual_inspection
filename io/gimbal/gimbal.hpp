@@ -10,6 +10,7 @@
 #include <tuple>
 
 #include "serial/serial.h"
+#include "serial_recorder.hpp"
 #include "tools/thread_safe_queue.hpp"
 
 namespace io
@@ -93,6 +94,9 @@ private:
 
   GimbalToVision rx_data_;
   VisionToGimbal tx_data_;
+
+  // 串口原始收发记录（默认关闭，SP_SERIAL_LOG=1 时启用），见 serial_recorder.hpp
+  SerialRecorder recorder_;
 
   GimbalMode mode_ = GimbalMode::IDLE;
   GimbalState state_;
