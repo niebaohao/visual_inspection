@@ -1,7 +1,9 @@
 #include <fmt/core.h>
 #include <chrono>
+#include <cstdlib>
 #include <opencv2/opencv.hpp>
 #include <thread>
+#include <yaml-cpp/yaml.h>
 
 #include "io/camera.hpp"
 #include "io/dm_imu/dm_imu.hpp"
@@ -17,12 +19,14 @@
 #include "tasks/auto_buff/buff_solver.hpp"
 #include "tasks/auto_buff/buff_target.hpp"
 #include "tasks/auto_buff/buff_type.hpp"
+#include "tools/camera_preview.hpp"
 #include "tools/exiter.hpp"
 #include "tools/img_tools.hpp"
 #include "tools/logger.hpp"
 #include "tools/math_tools.hpp"
 #include "tools/plotter.hpp"
 #include "tools/recorder.hpp"
+#include "tools/yaml.hpp"
 
 const std::string keys =
   "{help h usage ? | | 输出命令行参数说明}"
@@ -39,9 +43,36 @@ int main(int argc, char * argv[])
     return 0;
   }
 
+  auto yaml = tools::load(config_path);
+  const auto enemy_color_source = yaml["enemy_color_source"]
+                                    ? yaml["enemy_color_source"].as<std::string>()
+                                    : std::string("serial");
+  const auto configured_enemy_color = tools::read<std::string>(yaml, "enemy_color");
+  if (enemy_color_source != "serial" && enemy_color_source != "config") {
+    tools::logger()->error("[YAML] enemy_color_source must be serial or config");
+    return 1;
+  }
+  if (enemy_color_source == "config" &&
+      configured_enemy_color != "red" && configured_enemy_color != "blue") {
+    tools::logger()->error("[YAML] enemy_color must be red or blue");
+    return 1;
+  }
+  tools::logger()->info(
+    "[EnemyColor] source={} configured={}", enemy_color_source, configured_enemy_color);
+
+  const auto fire_config = YAML::LoadFile(config_path);
+  const bool auto_fire = fire_config["auto_fire"] && fire_config["auto_fire"].as<bool>();
+  tools::logger()->info("[Fire] auto_fire={}", auto_fire);
+
+  const char * trace_setting = std::getenv("SP_CONTROL_DEBUG");
+  const bool control_trace = trace_setting != nullptr && std::string(trace_setting) == "1";
+  if (control_trace) tools::logger()->info("[ControlTrace] enabled; reports at most once per second");
+
   tools::Exiter exiter;
   tools::Plotter plotter;
   tools::Recorder recorder;
+  tools::CameraPreview preview(
+    std::getenv("SP_CAMERA_PREVIEW_JPEG"), std::getenv("SP_CAMERA_PREVIEW_FPS"));
 
   io::Gimbal gimbal(config_path);
   io::Camera camera(config_path);
@@ -55,6 +86,11 @@ int main(int argc, char * argv[])
   target_queue.push(std::nullopt);
 
   auto_buff::Buff_Detector buff_detector(config_path);
+  if (enemy_color_source == "config") {
+    tracker.set_enemy_color(
+      configured_enemy_color == "blue" ? auto_aim::Color::blue : auto_aim::Color::red);
+    buff_detector.set_enemy_color(configured_enemy_color);
+  }
   auto_buff::Solver buff_solver(config_path);
   auto buff_target_params = auto_buff::load_target_params(config_path);
   auto_buff::SmallTarget buff_small_target(buff_target_params);
@@ -75,6 +111,7 @@ int main(int argc, char * argv[])
 
   auto plan_thread = std::thread([&]() {
     auto t0 = std::chrono::steady_clock::now();
+    auto last_control_trace = t0 - 1s;
     uint16_t last_bullet_count = 0;
 
     while (!quit) {
@@ -98,8 +135,18 @@ int main(int argc, char * argv[])
           }
         }
 
+        if (control_trace) {
+          const auto trace_now = std::chrono::steady_clock::now();
+          if (trace_now - last_control_trace >= 1s) {
+            tools::logger()->info(
+              "[ControlTrace] target={} target_id={} control={} planner_fire={} yaw={:.5f} pitch={:.5f} reason={}",
+              target.has_value(), target_id, plan.control, plan.fire, plan.yaw, plan.pitch,
+              !target.has_value() ? "no_target" : (plan.control ? "control_ready" : "planner_rejected"));
+            last_control_trace = trace_now;
+          }
+        }
         gimbal.send(
-          plan.control, plan.fire, target_id, plan.yaw, plan.yaw_vel, plan.yaw_acc, plan.pitch, plan.pitch_vel,
+          plan.control, auto_fire && plan.fire, target_id, plan.yaw, plan.yaw_vel, plan.yaw_acc, plan.pitch, plan.pitch_vel,
           plan.pitch_acc);
 
         std::this_thread::sleep_for(10ms);
@@ -119,6 +166,7 @@ int main(int argc, char * argv[])
   int frame_count = 0;
   const double alpha = 0.1; // 指数移动平均的平滑因子
 
+  auto last_aim_trace = std::chrono::steady_clock::now() - 1s;
   while (!exiter.exit()) {
     auto loop_start = std::chrono::steady_clock::now();
 
@@ -136,6 +184,7 @@ int main(int argc, char * argv[])
     auto camera_start = std::chrono::steady_clock::now();
     camera.read(img, t);
     auto camera_end = std::chrono::steady_clock::now();
+    preview.sample(img);
     double camera_delay = std::chrono::duration<double, std::milli>(camera_end - camera_start).count();
 
     ++frame_counter;
@@ -150,10 +199,10 @@ int main(int argc, char * argv[])
     }
     auto q = gimbal.q(t);
     auto gs = gimbal.state();
-    if (gs.enemy_color == 0) {
+    if (enemy_color_source == "serial" && gs.enemy_color == 0) {
       tracker.set_enemy_color(auto_aim::Color::blue);
       buff_detector.set_enemy_color("blue");
-    } else if (gs.enemy_color == 1) {
+    } else if (enemy_color_source == "serial" && gs.enemy_color == 1) {
       tracker.set_enemy_color(auto_aim::Color::red);
       buff_detector.set_enemy_color("red");
     }
@@ -173,12 +222,31 @@ int main(int argc, char * argv[])
       // 检测计时
       auto detect_start = std::chrono::steady_clock::now();
       auto armors = yolo.detect(img);
+      const auto detected_count = armors.size();
+      int red_count = 0, blue_count = 0;
+      if (control_trace) {
+        for (const auto & armor : armors) {
+          if (armor.color == auto_aim::Color::red) ++red_count;
+          if (armor.color == auto_aim::Color::blue) ++blue_count;
+        }
+      }
       auto detect_end = std::chrono::steady_clock::now();
       detect_delay = std::chrono::duration<double, std::milli>(detect_end - detect_start).count();
 
       // 跟踪计时
       auto track_start = std::chrono::steady_clock::now();
       auto targets = tracker.track(armors, t);
+      if (control_trace) {
+        const auto trace_now = std::chrono::steady_clock::now();
+        if (trace_now - last_aim_trace >= 1s) {
+          tools::logger()->info(
+            "[AimTrace] rx_mode={} rx_color={} active_color={} detected={} red={} blue={} kept={} tracker={} targets={}",
+            gimbal.str(mode.load()), static_cast<int>(gs.enemy_color),
+            auto_aim::COLORS[tracker.enemy_color()], detected_count, red_count, blue_count,
+            armors.size(), tracker.state(), targets.size());
+          last_aim_trace = trace_now;
+        }
+      }
       auto track_end = std::chrono::steady_clock::now();
       track_delay = std::chrono::duration<double, std::milli>(track_end - track_start).count();
 
@@ -230,13 +298,13 @@ int main(int argc, char * argv[])
         if (selected_target.has_value()) {
           auto target_copy = selected_target.value();
           buff_plan = buff_aimer.mpc_aim(target_copy, t, gs, true);
-          if (buff_plan.fire) {
+          if (auto_fire && buff_plan.control && buff_plan.fire) {
             buff_big_selector.on_fire(std::chrono::steady_clock::now());
           }
         }
       }
       gimbal.send(
-        buff_plan.control, buff_plan.fire, 0, buff_plan.yaw, buff_plan.yaw_vel, buff_plan.yaw_acc,
+        buff_plan.control, auto_fire && buff_plan.fire, 0, buff_plan.yaw, buff_plan.yaw_vel, buff_plan.yaw_acc,
         buff_plan.pitch, buff_plan.pitch_vel, buff_plan.pitch_acc);
 
     } else
@@ -261,6 +329,12 @@ int main(int argc, char * argv[])
       avg_total_delay = alpha * total_delay + (1 - alpha) * avg_total_delay;
     }
     frame_count++;
+
+    if (preview.enabled()) {
+      // YOLO's separate detection window still needs HighGUI events.
+      if (cv::waitKey(1) == 'q') break;
+      continue;
+    }
 
     // 显示画面和延迟信息
     cv::resize(img, img, {}, 0.5, 0.5);  // 显示时缩小图片尺寸

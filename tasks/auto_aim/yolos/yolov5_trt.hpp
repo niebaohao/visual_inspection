@@ -5,6 +5,7 @@
 #include <cuda_runtime_api.h>
 #include <cuda_fp16.h>
 
+#include <chrono>
 #include <list>
 #include <memory>
 #include <opencv2/opencv.hpp>
@@ -77,10 +78,14 @@ private:
     double parse_ms{0.0};
     double decode_ms{0.0};
     double total_ms{0.0};
+    double traditional_ms{0.0};  // 逐装甲板的传统方法精修
+    double gpu_ms{0.0};          // 整段 GPU：上传 + 预处理 + 推理 + decode + 回传
   };
 
   void infer(const cv::Mat & img, double & scale, TimingInfo * timing);
   int decode_from_device(TimingInfo * timing);
+  void accumulate_timing(const TimingInfo & t);
+  void print_timing_summary() const;
 
   std::string device_, model_path_;
   std::string save_path_;
@@ -105,6 +110,10 @@ private:
   std::unique_ptr<nvinfer1::ICudaEngine> engine_;
   std::unique_ptr<nvinfer1::IExecutionContext> context_;
   cudaStream_t stream_;
+  cudaEvent_t ev_[6]{};  // 0 起点 1 上传完 2 预处理完 3 推理完 4 decode 完 5 回传完
+  TimingInfo acc_;
+  int acc_n_ = 0;
+  std::chrono::steady_clock::time_point acc_start_ = std::chrono::steady_clock::now();
 
   std::vector<void *> buffers_;
   nvinfer1::DataType input_dtype_;
