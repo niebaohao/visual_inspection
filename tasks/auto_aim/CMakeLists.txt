@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.16)
 
-set(OpenVINO_DIR "/opt/intel/openvino_2024.6.0/runtime/cmake")
+if(NOT OpenVINO_DIR)
+  set(OpenVINO_DIR "/opt/intel/openvino_2024.6.0/runtime/cmake")
+endif()
 
 find_package(OpenVINO REQUIRED COMPONENTS Runtime)
 
@@ -36,4 +38,4 @@ set_source_files_properties(
     yolos/yolov5_trt_preprocess.cu
     PROPERTIES CUDA_STANDARD 17)
 
-target_link_libraries(auto_aim io openvino::runtime tinympcstatic ${CUDA_LIBRARIES} ${NVINFER_LIB} ${NVONNXPARSER_LIB})
+target_link_libraries(auto_aim nlohmann_json::nlohmann_json io openvino::runtime tinympcstatic ${CUDA_LIBRARIES} ${NVINFER_LIB} ${NVONNXPARSER_LIB})

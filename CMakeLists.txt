@@ -7,7 +7,9 @@ include(CTest)
 enable_language(CUDA)
 
 set(CMAKE_CXX_STANDARD 17)
-set(CMAKE_BUILD_TYPE Release)
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type")
+endif()
 message(STATUS "--------------------CMAKE_BUILD_TYPE: ${CMAKE_BUILD_TYPE}--------------------")
 
 find_package(OpenCV REQUIRED)
@@ -16,7 +18,9 @@ find_package(Eigen3 REQUIRED)
 find_package(spdlog REQUIRED)
 find_package(yaml-cpp REQUIRED)
 find_package(nlohmann_json REQUIRED)
-set(OpenVINO_DIR "/opt/intel/openvino_2024.6.0/runtime/cmake/")
+if(NOT OpenVINO_DIR)
+  set(OpenVINO_DIR "/opt/intel/openvino_2024.6.0/runtime/cmake/")
+endif()
 find_package(OpenVINO REQUIRED)
 
 find_library(NVINFER_LIB nvinfer)
@@ -57,6 +61,15 @@ if(BUILD_TESTING)
   add_test(NAME target_analytic_13d COMMAND target_analytic_test)
 endif()
 
+# Configure only the dependencies needed for the simulator adapter.
+if(SIMULATION_ONLY)
+  add_executable(sim_mpc src/sim_mpc.cpp src/sim_client.cpp)
+  target_include_directories(sim_mpc PRIVATE ${PROJECT_SOURCE_DIR}/src)
+  target_link_libraries(sim_mpc ${OpenCV_LIBS} fmt::fmt yaml-cpp
+    auto_aim tools nlohmann_json::nlohmann_json)
+  return()
+endif()
+
 add_subdirectory(tasks/auto_buff)
 add_subdirectory(tasks/omniperception)
 
@@ -82,6 +95,14 @@ target_link_libraries(auto_buff_debug ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_buff
 target_link_libraries(auto_buff_debug_mpc ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_buff tools io ${CERES_LIBRARIES})
 target_link_libraries(uav ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_aim auto_buff tools io)
 target_link_libraries(uav_debug ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_aim tools io)
+
+##################rm_aim_sim 仿真接入##################
+# 只做 detect + 瞄准 + 射击，不接相机/电控/CAN/ROS。
+# 需要 Linux 同机同用户 + rm_aim_sim 图形模式；协议见 rm_aim_sim/docs/protocol.md。
+add_executable(sim_mpc src/sim_mpc.cpp src/sim_client.cpp)
+target_include_directories(sim_mpc PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(
+  sim_mpc ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_aim tools nlohmann_json::nlohmann_json)
 
 ##################calibration################
 add_executable(capture calibration/capture.cpp)
