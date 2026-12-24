@@ -58,7 +58,12 @@ YOLOV5TRT::YOLOV5TRT(const std::string & config_path, bool debug)
 
   // TensorRT init
   cudaStreamCreate(&stream_);
-  for (auto & e : ev_) cudaEventCreate(&e);
+  const char * timing_env = std::getenv("YOLO_TIMING");
+  timing_enabled_ =
+    timing_env != nullptr && timing_env[0] != '\0' && std::string(timing_env) != "0";
+  if (timing_enabled_) {
+    for (auto & e : ev_) cudaEventCreate(&e);
+  }
 
   std::string engine_path = model_path_;
   size_t lastindex = engine_path.find_last_of(".");
@@ -194,10 +199,10 @@ std::list<Armor> YOLOV5TRT::detect(const cv::Mat & raw_img, int frame_count)
   auto to_ms = [](const auto & duration) {
     return std::chrono::duration<double, std::milli>(duration).count();
   };
-  auto detect_start = std::chrono::steady_clock::now();
   TimingInfo timing;
-  // 不再依赖 debug_：分项计时始终开启，退出时统一汇总
-  TimingInfo * timing_ptr = &timing;
+  TimingInfo * timing_ptr = timing_enabled_ ? &timing : nullptr;
+  const auto detect_start = timing_ptr ? std::chrono::steady_clock::now()
+                                       : std::chrono::steady_clock::time_point{};
 
   if (raw_img.empty()) {
     tools::logger()->warn("Empty img!, camera drop!");
@@ -218,12 +223,11 @@ std::list<Armor> YOLOV5TRT::detect(const cv::Mat & raw_img, int frame_count)
 
   int decoded_count = decode_from_device(timing_ptr);
 
-  auto parse_start = std::chrono::steady_clock::now();
+  const auto parse_start = timing_ptr ? std::chrono::steady_clock::now()
+                                      : std::chrono::steady_clock::time_point{};
   auto armors = parse(scale, host_decode_results_.data(), decoded_count);
-  auto parse_end = std::chrono::steady_clock::now();
-
   if (timing_ptr) {
-    timing_ptr->parse_ms = to_ms(parse_end - parse_start);
+    timing_ptr->parse_ms = to_ms(std::chrono::steady_clock::now() - parse_start);
   }
 
   tmp_img_ = bgr_img;
@@ -240,9 +244,13 @@ std::list<Armor> YOLOV5TRT::detect(const cv::Mat & raw_img, int frame_count)
       continue;
     }
     if (use_traditional_) {
-      const auto trad_start = std::chrono::steady_clock::now();
-      detector_.detect(*it, bgr_img);
-      timing.traditional_ms += to_ms(std::chrono::steady_clock::now() - trad_start);
+      if (timing_ptr) {
+        const auto trad_start = std::chrono::steady_clock::now();
+        detector_.detect(*it, bgr_img);
+        timing_ptr->traditional_ms += to_ms(std::chrono::steady_clock::now() - trad_start);
+      } else {
+        detector_.detect(*it, bgr_img);
+      }
     }
 
     it->center_norm = get_center_norm(bgr_img, it->center);
@@ -251,17 +259,16 @@ std::list<Armor> YOLOV5TRT::detect(const cv::Mat & raw_img, int frame_count)
 
   if (debug_) draw_detections(bgr_img, armors, frame_count);
 
-  auto detect_end = std::chrono::steady_clock::now();
-  timing.total_ms = to_ms(detect_end - detect_start);
-  accumulate_timing(timing);
+  if (timing_ptr) {
+    timing_ptr->total_ms = to_ms(std::chrono::steady_clock::now() - detect_start);
+    accumulate_timing(*timing_ptr);
+  }
 
   return armors;
 }
 
 void YOLOV5TRT::infer(const cv::Mat & img, double & scale, TimingInfo * timing)
 {
-  (void)timing;  // 分项计时改用 CUDA event，统一在 decode_from_device 里结算
-
   auto x_scale = static_cast<double>(640) / img.rows;
   auto y_scale = static_cast<double>(640) / img.cols;
   scale = std::min(x_scale, y_scale);
@@ -284,9 +291,9 @@ void YOLOV5TRT::infer(const cv::Mat & img, double & scale, TimingInfo * timing)
     raw_input_capacity_ = img_bytes;
   }
 
-  cudaEventRecord(ev_[0], stream_);
+  if (timing) cudaEventRecord(ev_[0], stream_);
   cudaMemcpyAsync(device_raw_input_, contiguous_img.data, img_bytes, cudaMemcpyHostToDevice, stream_);
-  cudaEventRecord(ev_[1], stream_);
+  if (timing) cudaEventRecord(ev_[1], stream_);
 
   launch_preprocess_kernel(
     device_raw_input_, contiguous_img.cols, contiguous_img.rows, contiguous_img.step,
@@ -296,7 +303,7 @@ void YOLOV5TRT::infer(const cv::Mat & img, double & scale, TimingInfo * timing)
     throw std::runtime_error(fmt::format(
       "preprocess kernel launch failed: {}", cudaGetErrorString(preprocess_err)));
   }
-  cudaEventRecord(ev_[2], stream_);
+  if (timing) cudaEventRecord(ev_[2], stream_);
 
 
   
@@ -304,7 +311,7 @@ void YOLOV5TRT::infer(const cv::Mat & img, double & scale, TimingInfo * timing)
   context_->setTensorAddress(engine_->getIOTensorName(output_index_), buffers_[output_index_]);
 
   context_->enqueueV3(stream_);
-  cudaEventRecord(ev_[3], stream_);
+  if (timing) cudaEventRecord(ev_[3], stream_);
 }
 
 int YOLOV5TRT::decode_from_device(TimingInfo * timing)
@@ -319,7 +326,7 @@ int YOLOV5TRT::decode_from_device(TimingInfo * timing)
     throw std::runtime_error(fmt::format(
       "decode kernel launch failed: {}", cudaGetErrorString(kernel_err)));
   }
-  cudaEventRecord(ev_[4], stream_);
+  if (timing) cudaEventRecord(ev_[4], stream_);
 
   int host_count = 0;
   cudaMemcpyAsync(&host_count, device_decode_count_, sizeof(int), cudaMemcpyDeviceToHost, stream_);
@@ -332,10 +339,10 @@ int YOLOV5TRT::decode_from_device(TimingInfo * timing)
   if (host_count > 0) {
     cudaMemcpy(host_decode_results_.data(), device_decode_results_, host_count * sizeof(DecodeResult), cudaMemcpyDeviceToHost);
   }
-  cudaEventRecord(ev_[5], stream_);
-  cudaEventSynchronize(ev_[5]);
 
   if (timing) {
+    cudaEventRecord(ev_[5], stream_);
+    cudaEventSynchronize(ev_[5]);
     float ms = 0.0f;
     cudaEventElapsedTime(&ms, ev_[0], ev_[1]);
     timing->h2d_ms = ms;
@@ -515,9 +522,7 @@ void YOLOV5TRT::accumulate_timing(const TimingInfo & t)
 
 void YOLOV5TRT::print_timing_summary() const
 {
-  if (acc_n_ <= 0) return;
-  // 默认不打印，避免污染正式运行的输出；需要时 YOLO_TIMING=1 ./build/xxx
-  if (std::getenv("YOLO_TIMING") == nullptr) return;
+  if (!timing_enabled_ || acc_n_ <= 0) return;
 
   const double n = static_cast<double>(acc_n_);
   const double elapsed =

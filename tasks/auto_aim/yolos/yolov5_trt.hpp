@@ -110,6 +110,7 @@ private:
   std::unique_ptr<nvinfer1::ICudaEngine> engine_;
   std::unique_ptr<nvinfer1::IExecutionContext> context_;
   cudaStream_t stream_;
+  bool timing_enabled_ = false;
   cudaEvent_t ev_[6]{};  // 0 起点 1 上传完 2 预处理完 3 推理完 4 decode 完 5 回传完
   TimingInfo acc_;
   int acc_n_ = 0;
