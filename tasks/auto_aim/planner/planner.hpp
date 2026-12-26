@@ -4,6 +4,7 @@
 #include <Eigen/Dense>
 #include <list>
 #include <optional>
+#include <utility>
 
 #include "tasks/auto_aim/target.hpp"
 #include "tinympc/tiny_api.hpp"
@@ -40,8 +41,13 @@ public:
 
   Plan plan(Target target, double bullet_speed);
   Plan plan(std::optional<Target> target, double bullet_speed);
+  Plan plan(Target target, double bullet_speed, double gimbal_yaw, double gimbal_pitch);
+  Plan plan(
+    std::optional<Target> target, double bullet_speed, double gimbal_yaw, double gimbal_pitch);
 
 private:
+  Plan plan_impl(
+    Target target, double bullet_speed, std::optional<std::pair<double, double>> gimbal_yp);
   double yaw_offset_;
   double pitch_offset_;
   double fire_thresh_;

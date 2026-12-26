@@ -118,7 +118,12 @@ int main(int argc, char * argv[])
       if (!target_queue.empty() && mode == io::GimbalMode::AUTO_AIM) {
         auto target = target_queue.front();
         auto gs = gimbal.state();
-        auto plan = planner.plan(target, gs.bullet_speed);
+        auto plan = planner.plan(target, gs.bullet_speed, gs.yaw, gs.pitch);
+        if (target.has_value()) {
+          const double obs_age =
+            tools::delta_time(std::chrono::steady_clock::now(), target->last_timestamp());
+          if (obs_age > 0.15) plan.fire = false;
+        }
 
         int target_id = 0;
         if (target.has_value()) {
