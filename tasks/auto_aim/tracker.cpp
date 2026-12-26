@@ -398,8 +398,8 @@ bool Tracker::update_target(std::list<Armor> & armors, std::chrono::steady_clock
     return true;
   }
 
-  for (const auto & armor : matched_armors) {
-    target_.update(armor);
+  for (size_t i = 0; i < matched_armors.size(); ++i) {
+    target_.update(matched_armors[i], i > 0);
   }
   // Fit the filtered chassis phase once per image, avoiding noisy PnP plate switches.
   const double measured_phase = target_.ekf_x()[6];

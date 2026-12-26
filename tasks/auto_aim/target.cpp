@@ -249,17 +249,37 @@ Eigen::Matrix4d harmonic_process_noise(double dt, double period, double q_alpha,
   if (cache.dt == T && cache.period == period && cache.q_alpha == q_alpha &&
       cache.q_mean == q_mean) return cache.Q;
 
-  Eigen::Matrix4d Qc = Eigen::Matrix4d::Zero();
-  Qc(2, 2) = q_alpha;
-  Qc(3, 3) = q_mean;
-  static constexpr int idx[4] = {6, 7, 11, 12};
+  const bool periodic = std::isfinite(period) && period > 0.2;
+  const double k = periodic ? 6.2831853071795864769 / period : 0.0;
   constexpr int kSteps = 8;  // composite Simpson, even number of intervals
-  auto sample = [&](double tau) {
-    const Eigen::Matrix<double, 13, 13> F = spin_transition(tau, period);
-    Eigen::Matrix4d Fr;
-    for (int r = 0; r < 4; ++r)
-      for (int c = 0; c < 4; ++c) Fr(r, c) = F(idx[r], idx[c]);
-    return Eigen::Matrix4d(Fr * Qc * Fr.transpose());
+  auto sample = [&](double tau) -> Eigen::Matrix4d {
+    if (!periodic) {
+      Eigen::Matrix4d Q0 = Eigen::Matrix4d::Zero();
+      Q0(2, 2) = q_alpha;
+      Q0(3, 3) = q_mean;
+      return Q0;
+    }
+    const double phi = k * tau;
+    const double phi2 = phi * phi;
+    const double c = std::cos(phi);
+    double s1, c2, mean_phase;
+    if (std::abs(phi) < 1e-4) {
+      s1 = tau * (1.0 - phi2 / 6.0 + phi2 * phi2 / 120.0);
+      c2 = 0.5 * tau * tau * (1.0 - phi2 / 12.0 + phi2 * phi2 / 360.0);
+      mean_phase = tau * phi2 * (1.0 / 6.0 - phi2 / 120.0);
+    } else {
+      s1 = std::sin(phi) / k;
+      const double half_sine = std::sin(0.5 * phi);
+      c2 = 2.0 * half_sine * half_sine / (k * k);
+      mean_phase = tau - s1;
+    }
+    const double ks = k * k * s1;
+    // Closed 4x4 rotation subspace {theta, omega, alpha, mean_omega}:
+    // Qc has nonzero entries only at (2,2)=q_alpha and (3,3)=q_mean.
+    const Eigen::Vector4d col_alpha(c2, s1, c, 0.0);
+    const Eigen::Vector4d col_mean(mean_phase, 1.0 - c, ks, 1.0);
+    return q_alpha * (col_alpha * col_alpha.transpose()) +
+           q_mean * (col_mean * col_mean.transpose());
   };
   Eigen::Matrix4d integral = sample(0.0) + sample(T);
   for (int i = 1; i < kSteps; ++i) {
@@ -442,13 +462,16 @@ void Target::predict(double dt)
   const double c = t_abs * t_abs;
   const double base_v1 = name == ArmorName::outpost ? 10.0 : 100.0;
   const double v1 = base_v1 * (dt > 0.0 ? translation_maneuver_scale_ : 1.0);
+  // Ground targets do not accelerate vertically like horizontal maneuvers;
+  // keep z/vz process noise low to suppress pitch jitter.
+  const double v_z = 10.0;
   if (dt > 0.0 && translation_maneuver_scale_ > 1.0) {
     translation_maneuver_scale_ =
       1.0 + std::exp(-dt / 0.15) * (translation_maneuver_scale_ - 1.0);
   }
   const double v2 = name == ArmorName::outpost ? 100.0 : 200.0;
   for (int pos : {0, 2, 4, 6}) {
-    const double variance = pos == 6 ? v2 : v1;
+    const double variance = (pos == 6) ? v2 : (pos == 4 ? v_z : v1);
     Q(pos, pos) = a * variance;
     Q(pos, pos + 1) = Q(pos + 1, pos) = b * variance;
     Q(pos + 1, pos + 1) = c * variance;
@@ -487,7 +510,7 @@ void Target::predict(double dt)
   });
 }
 
-void Target::update(const Armor & armor)
+void Target::update(const Armor & armor, bool is_secondary_obs)
 {
   if (name == ArmorName::outpost && armor_num_ == 3)
   {
@@ -526,18 +549,19 @@ void Target::update(const Armor & armor)
 
   if (id != 0) jumped = true;
 
-  if (id != last_id) {
-    is_switch_ = true;
-  } else {
-    is_switch_ = false;
+  if (!is_secondary_obs) {
+    if (id != last_id) {
+      is_switch_ = true;
+      switch_count_++;
+    } else {
+      is_switch_ = false;
+    }
+    last_id = id;
   }
 
-  if (is_switch_) switch_count_++;
-
-  last_id = id;
   update_count_++;
 
-  update_ypda(armor, id);
+  update_ypda(armor, id, is_secondary_obs);
 }
 
 void Target::update_outpost(const std::vector<Armor> & armors)
@@ -743,7 +767,7 @@ void Target::update_outpost(const std::vector<Armor> & armors)
   //   fast_reanchor_triggered ? 1 : 0, ekf_.x[7]);
 }
 
-void Target::update_ypda(const Armor & armor, int id)
+void Target::update_ypda(const Armor & armor, int id, bool is_secondary_obs)
 {
   Eigen::MatrixXd H = h_jacobian(ekf_.x, id);
   auto center_yaw = std::atan2(armor.xyz_in_world[1], armor.xyz_in_world[0]);
@@ -773,28 +797,33 @@ void Target::update_ypda(const Armor & armor, int id)
   const Eigen::VectorXd & ypr = armor.ypr_in_world;
   Eigen::VectorXd z{{ypd[0], ypd[1], ypd[2], ypr[0]}};
 
-  if (!is_switch_ && update_count_ > 3 && name != ArmorName::outpost) {
-    // Only the pure lateral/pitch innovation is used: monocular PnP depth is too
-    // noisy at 4-6 m to decide whether the chassis is accelerating. The threshold
-    // grows with range and two consecutive frames are required before boosting v1.
-    const Eigen::VectorXd prior_innovation = z_subtract(z, h(ekf_.x));
-    const double dist = std::max(0.5, ypd[2]);
-    const double lateral_err = dist * std::hypot(prior_innovation[0], prior_innovation[1]);
-    const double thresh = 0.025 + 0.006 * dist;
-    if (lateral_err > thresh) {
-      ++translation_maneuver_streak_;
-      if (translation_maneuver_streak_ >= 2) {
-        const double target_scale = 1.0 + std::clamp((lateral_err - thresh) / 0.012, 0.0, 4.0);
-        translation_maneuver_scale_ = std::max(translation_maneuver_scale_, target_scale);
+  if (!is_secondary_obs) {
+    if (!is_switch_ && update_count_ > 3 && name != ArmorName::outpost) {
+      // Only the pure lateral/pitch innovation is used: monocular PnP depth is too
+      // noisy at 4-6 m to decide whether the chassis is accelerating. The threshold
+      // grows with range and two consecutive frames are required before boosting v1.
+      const Eigen::VectorXd prior_innovation = z_subtract(z, h(ekf_.x));
+      const double dist = std::max(0.5, ypd[2]);
+      const double lateral_err = dist * std::hypot(prior_innovation[0], prior_innovation[1]);
+      const double thresh = 0.025 + 0.006 * dist;
+      if (lateral_err > thresh) {
+        ++translation_maneuver_streak_;
+        if (translation_maneuver_streak_ >= 2) {
+          const double target_scale = 1.0 + std::clamp((lateral_err - thresh) / 0.012, 0.0, 4.0);
+          translation_maneuver_scale_ = std::max(translation_maneuver_scale_, target_scale);
+        }
+      } else {
+        translation_maneuver_streak_ = 0;
       }
     } else {
       translation_maneuver_streak_ = 0;
     }
-  } else {
-    translation_maneuver_streak_ = 0;
   }
 
   ekf_.update(z, H, R, h, z_subtract);
+  if (name != ArmorName::outpost && armor_num_ == 4) {
+    ekf_.x[10] = std::clamp(ekf_.x[10], -0.15, 0.15);
+  }
 }
 
 Eigen::VectorXd Target::ekf_x() const { return ekf_.x; }

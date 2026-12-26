@@ -77,7 +77,7 @@ public:
    * @brief 利用卡尔曼滤波根据当前的新观测结果（单块装甲板匹配）进行后验融合更新
    * @param armor 匹配成功的装甲板结果
    */
-  void update(const Armor & armor);
+  void update(const Armor & armor, bool is_secondary_obs = false);
 
   /**
    * @brief 专门针对前哨站（Outpost，3面装甲板同轴快速旋转模型）设计的高级关联更新逻辑
@@ -109,6 +109,7 @@ public:
   void set_spin_model_config(const SpinModelConfig & config) { spin_model_config_ = config; }
   void set_harmonic_mismatch(double mismatch) { harmonic_mismatch_ = std::clamp(mismatch, 0.0, 1.0); }
   double spin_period() const { return spin_period_; }
+  std::chrono::steady_clock::time_point last_timestamp() const { return t_; }
 
   /**
    * @brief 获取目标的多个装甲板在世界坐标系下空间位置的三维预期估计信息
@@ -164,7 +165,7 @@ private:
    * @param armor 最新观测到的单块最优装甲板对象
    * @param id 将该装甲板对应到圆柱模型上的编号ID
    */
-  void update_ypda(const Armor & armor, int id); // yaw pitch distance angle
+  void update_ypda(const Armor & armor, int id, bool is_secondary_obs = false); // yaw pitch distance angle
 
   /**
    * @brief 观测模型辅助函数：根据EKF状态和目标面ID，推算出预测中的物理装甲面世界坐标 (x,y,z)

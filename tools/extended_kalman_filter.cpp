@@ -64,11 +64,17 @@ Eigen::VectorXd ExtendedKalmanFilter::update(
   }
 
   Eigen::VectorXd x_prior = x;
-  Eigen::MatrixXd K = P * H.transpose() * (H * P * H.transpose() + R).inverse();
+  const Eigen::MatrixXd S_prior = H * P * H.transpose() + R;
+  const Eigen::LDLT<Eigen::MatrixXd> S_ldlt(S_prior);
+  Eigen::MatrixXd K = Eigen::MatrixXd::Zero(P.rows(), H.rows());
+  if (S_ldlt.info() == Eigen::Success) {
+    K = S_ldlt.solve(H * P).transpose();
+  }
 
   // Stable Compution of the Posterior Covariance
   // https://github.com/rlabbe/Kalman-and-Bayesian-Filters-in-Python/blob/master/07-Kalman-Filter-Math.ipynb
   P = (I - K * H) * P * (I - K * H).transpose() + K * R * K.transpose();
+  P = 0.5 * (P + P.transpose());
 
   x = x_add(x, K * z_subtract(z, h(x)));
 
@@ -76,8 +82,19 @@ Eigen::VectorXd ExtendedKalmanFilter::update(
   Eigen::VectorXd residual = z_subtract(z, h(x));
   // 新增检验
   Eigen::MatrixXd S = H * P * H.transpose() + R;
-  double nis = residual.transpose() * S.inverse() * residual;
-  double nees = (x - x_prior).transpose() * P.inverse() * (x - x_prior);
+  double nis = std::numeric_limits<double>::infinity();
+  const Eigen::LDLT<Eigen::MatrixXd> nis_ldlt(S);
+  if (nis_ldlt.info() == Eigen::Success) {
+    const Eigen::VectorXd solved = nis_ldlt.solve(residual);
+    if (nis_ldlt.info() == Eigen::Success) nis = residual.dot(solved);
+  }
+  double nees = std::numeric_limits<double>::infinity();
+  const Eigen::LDLT<Eigen::MatrixXd> nees_ldlt(P);
+  if (nees_ldlt.info() == Eigen::Success) {
+    const Eigen::VectorXd state_delta = x - x_prior;
+    const Eigen::VectorXd solved = nees_ldlt.solve(state_delta);
+    if (nees_ldlt.info() == Eigen::Success) nees = state_delta.dot(solved);
+  }
 
   // 卡方检验阈值（自由度=4，取置信水平95%）
   constexpr double nis_threshold = 0.711;
