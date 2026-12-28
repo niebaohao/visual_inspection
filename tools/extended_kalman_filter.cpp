@@ -63,12 +63,16 @@ Eigen::VectorXd ExtendedKalmanFilter::update(
     return update_with_nis_soft_gate(z, H, R, h, z_subtract);
   }
 
-  Eigen::VectorXd x_prior = x;
+  const Eigen::VectorXd x_prior = x;
+  const Eigen::VectorXd innovation = z_subtract(z, h(x_prior));
   const Eigen::MatrixXd S_prior = H * P * H.transpose() + R;
   const Eigen::LDLT<Eigen::MatrixXd> S_ldlt(S_prior);
   Eigen::MatrixXd K = Eigen::MatrixXd::Zero(P.rows(), H.rows());
+  double nis = std::numeric_limits<double>::infinity();
   if (S_ldlt.info() == Eigen::Success) {
     K = S_ldlt.solve(H * P).transpose();
+    const Eigen::VectorXd solved = S_ldlt.solve(innovation);
+    if (S_ldlt.info() == Eigen::Success) nis = innovation.dot(solved);
   }
 
   // Stable Compution of the Posterior Covariance
@@ -76,18 +80,10 @@ Eigen::VectorXd ExtendedKalmanFilter::update(
   P = (I - K * H) * P * (I - K * H).transpose() + K * R * K.transpose();
   P = 0.5 * (P + P.transpose());
 
-  x = x_add(x, K * z_subtract(z, h(x)));
+  x = x_add(x_prior, K * innovation);
 
-  /// 卡方检验
-  Eigen::VectorXd residual = z_subtract(z, h(x));
-  // 新增检验
-  Eigen::MatrixXd S = H * P * H.transpose() + R;
-  double nis = std::numeric_limits<double>::infinity();
-  const Eigen::LDLT<Eigen::MatrixXd> nis_ldlt(S);
-  if (nis_ldlt.info() == Eigen::Success) {
-    const Eigen::VectorXd solved = nis_ldlt.solve(residual);
-    if (nis_ldlt.info() == Eigen::Success) nis = residual.dot(solved);
-  }
+  // Prior-innovation chi-squared check (4-DOF 95% upper quantile = 9.488, scaled by dim).
+  const Eigen::VectorXd residual = z_subtract(z, h(x));
   double nees = std::numeric_limits<double>::infinity();
   const Eigen::LDLT<Eigen::MatrixXd> nees_ldlt(P);
   if (nees_ldlt.info() == Eigen::Success) {
@@ -96,16 +92,20 @@ Eigen::VectorXd ExtendedKalmanFilter::update(
     if (nees_ldlt.info() == Eigen::Success) nees = state_delta.dot(solved);
   }
 
-  // 卡方检验阈值（自由度=4，取置信水平95%）
-  constexpr double nis_threshold = 0.711;
-  constexpr double nees_threshold = 0.711;
+  const double dimension_scale = static_cast<double>(std::max<Eigen::Index>(z.size(), 1)) / 4.0;
+  const double nis_threshold = 9.488 * dimension_scale;
+  const double nees_threshold = std::max(9.488, 2.0 * static_cast<double>(x.size()));
 
-  if (nis > nis_threshold) nis_count_++, data["nis_fail"] = 1;
-  if (nees > nees_threshold) nees_count_++, data["nees_fail"] = 1;
+  const bool nis_failed = !std::isfinite(nis) || nis > nis_threshold;
+  const bool nees_failed = !std::isfinite(nees) || nees > nees_threshold;
+  if (nis_failed) nis_count_++;
+  data["nis_fail"] = nis_failed ? 1.0 : 0.0;
+  if (nees_failed) nees_count_++;
+  data["nees_fail"] = nees_failed ? 1.0 : 0.0;
   total_count_++;
   last_nis = nis;
 
-  recent_nis_failures.push_back(nis > nis_threshold ? 1 : 0);
+  recent_nis_failures.push_back(nis_failed ? 1 : 0);
 
   if (recent_nis_failures.size() > window_size) {
     recent_nis_failures.pop_front();
@@ -114,13 +114,14 @@ Eigen::VectorXd ExtendedKalmanFilter::update(
   int recent_failures = std::accumulate(recent_nis_failures.begin(), recent_nis_failures.end(), 0);
   double recent_rate = static_cast<double>(recent_failures) / recent_nis_failures.size();
 
-  data["residual_yaw"] = residual[0];
-  data["residual_pitch"] = residual[1];
-  data["residual_distance"] = residual[2];
-  data["residual_angle"] = residual[3];
+  data["residual_yaw"] = residual.size() > 0 ? residual[0] : 0.0;
+  data["residual_pitch"] = residual.size() > 1 ? residual[1] : 0.0;
+  data["residual_distance"] = residual.size() > 2 ? residual[2] : 0.0;
+  data["residual_angle"] = residual.size() > 3 ? residual[3] : 0.0;
   data["nis"] = nis;
   data["nees"] = nees;
   data["recent_nis_failures"] = recent_rate;
+  data["nis_threshold"] = nis_threshold;
 
   return x;
 }
@@ -175,7 +176,7 @@ Eigen::VectorXd ExtendedKalmanFilter::update_with_nis_soft_gate(
 
   const bool nis_failed = !std::isfinite(nis) || nis > nis_threshold;
   if (nis_failed) nis_count_++;
-  constexpr double nees_threshold = 0.711;
+  const double nees_threshold = std::max(9.488, 2.0 * static_cast<double>(x.size()));
   const bool nees_failed = !std::isfinite(nees) || nees > nees_threshold;
   if (nees_failed) nees_count_++;
   total_count_++;

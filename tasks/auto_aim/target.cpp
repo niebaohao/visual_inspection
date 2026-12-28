@@ -508,11 +508,13 @@ void Target::predict(double dt)
   const double a = std::pow(t_abs, 4) / 4.0;
   const double b = std::pow(t_abs, 3) / 2.0;
   const double c = t_abs * t_abs;
-  const double v1 = name == ArmorName::outpost ? 10.0 : 100.0;
+  // Ground targets rarely exceed ~6 m/s^2 horizontal acceleration; lowering v1/v2
+  // suppresses vx/vy/omega noise amplification on static and smooth targets.
+  const double v1 = name == ArmorName::outpost ? 10.0 : 35.0;
   // Ground targets do not accelerate vertically like horizontal maneuvers;
   // keep z/vz process noise low to suppress pitch jitter.
   const double v_z = 10.0;
-  const double v2 = name == ArmorName::outpost ? 100.0 : 200.0;
+  const double v2 = 100.0;
   for (int pos : {0, 2, 4, 6}) {
     const double variance = (pos == 6) ? v2 : (pos == 4 ? v_z : v1);
     Q(pos, pos) = a * variance;

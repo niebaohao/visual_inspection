@@ -222,15 +222,15 @@ int main()
     harmonic.predict(1.0 / 30);
     const auto & Q_default = harmonic.ekf().P;
     const double dt = 1.0 / 30, a = std::pow(dt, 4) / 4, c = dt * dt;
-    require(std::abs(Q_default(6,6) - a * 200) < 1e-12 &&
-              std::abs(Q_default(7,7) - c * 200) < 1e-12 &&
+    require(std::abs(Q_default(6,6) - a * 100) < 1e-12 &&
+              std::abs(Q_default(7,7) - c * 100) < 1e-12 &&
               std::abs(Q_default(11,11) - 25 * dt) < 1e-12 &&
               std::abs(Q_default(12,12) - 0.25 * dt) < 1e-12,
-            "default harmonic Q must reproduce the legacy constant-rate noise");
+            "default harmonic Q must reproduce the baseline constant-rate noise");
     const auto & Q_rate = rate_baseline.ekf().P;
-    require(std::abs(Q_rate(6,6) - a * 200) < 1e-12 && Q_rate(11,11) == 0.0 &&
+    require(std::abs(Q_rate(6,6) - a * 100) < 1e-12 && Q_rate(11,11) == 0.0 &&
               Q_rate(12,12) == 0.0,
-            "constant-rate prediction must keep the legacy process noise");
+            "constant-rate prediction must keep the baseline process noise");
 
     auto_aim::SpinModelConfig integrated_config;
     integrated_config.omega_q_scale = 0.1;

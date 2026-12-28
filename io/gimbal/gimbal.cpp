@@ -1,5 +1,8 @@
 #include "gimbal.hpp"
 
+#include <algorithm>
+#include <iterator>
+
 #include "tools/crc.hpp"
 #include "tools/logger.hpp"
 #include "tools/math_tools.hpp"
@@ -29,13 +32,17 @@ Gimbal::Gimbal(const std::string & config_path)
 
   thread_ = std::thread(&Gimbal::read_thread, this);
 
-  queue_.pop();
+  {
+    std::unique_lock<std::mutex> lock(q_mutex_);
+    q_cv_.wait(lock, [this] { return !q_buffer_.empty() || quit_.load(); });
+  }
   tools::logger()->info("[Gimbal] First q received.");
 }
 
 Gimbal::~Gimbal()
 {
   quit_ = true;
+  q_cv_.notify_all();
   if (thread_.joinable()) thread_.join();
   serial_.close();
 }
@@ -70,18 +77,24 @@ std::string Gimbal::str(GimbalMode mode) const
 
 Eigen::Quaterniond Gimbal::q(std::chrono::steady_clock::time_point t)
 {
-  while (true) {
-    auto [q_a, t_a] = queue_.pop();
-    auto [q_b, t_b] = queue_.front();
-    auto t_ab = tools::delta_time(t_a, t_b);
-    auto t_ac = tools::delta_time(t_a, t);
-    auto k = t_ac / t_ab;
-    Eigen::Quaterniond q_c = q_a.slerp(k, q_b).normalized();
-    if (t < t_a) return q_c;
-    if (!(t_a < t && t <= t_b)) continue;
+  std::unique_lock<std::mutex> lock(q_mutex_);
+  q_cv_.wait_for(lock, std::chrono::milliseconds(20), [this, t] {
+    return quit_.load() || (!q_buffer_.empty() && q_buffer_.back().second >= t);
+  });
 
-    return q_c;
-  }
+  if (q_buffer_.empty()) return last_q_;
+  if (t <= q_buffer_.front().second) return q_buffer_.front().first;
+  if (t >= q_buffer_.back().second) return q_buffer_.back().first;
+
+  const auto it = std::lower_bound(
+    q_buffer_.begin(), q_buffer_.end(), t,
+    [](const auto & entry, const auto & target_t) { return entry.second < target_t; });
+  const auto prev = std::prev(it);
+  const double dt_ab = tools::delta_time(it->second, prev->second);
+  if (dt_ab <= 1e-6) return it->first;
+
+  const double k = std::clamp(tools::delta_time(t, prev->second) / dt_ab, 0.0, 1.0);
+  return prev->first.slerp(k, it->first).normalized();
 }
 
 void Gimbal::send(io::VisionToGimbal VisionToGimbal)
@@ -194,7 +207,16 @@ void Gimbal::read_thread()
 
     error_count = 0;
     Eigen::Quaterniond q(rx_data_.q[0], rx_data_.q[1], rx_data_.q[2], rx_data_.q[3]);
-    queue_.push({q, t});
+    if (q.coeffs().allFinite() && q.squaredNorm() > 1e-8) {
+      q.normalize();
+      {
+        std::lock_guard<std::mutex> q_lock(q_mutex_);
+        if (q_buffer_.size() >= kMaxQBufferSize) q_buffer_.pop_front();
+        q_buffer_.emplace_back(q, t);
+        last_q_ = q;
+      }
+      q_cv_.notify_all();
+    }
 
     std::lock_guard<std::mutex> lock(mutex_);
 
@@ -250,7 +272,11 @@ void Gimbal::reconnect()
       serial::Timeout time_out = serial::Timeout::simpleTimeout(2);
       serial_.setTimeout(time_out);
       serial_.open();  // 尝试重新打开
-      queue_.clear();
+      {
+        std::lock_guard<std::mutex> q_lock(q_mutex_);
+        q_buffer_.clear();
+      }
+      q_cv_.notify_all();
       tools::logger()->info("[Gimbal] Reconnected serial successfully.");
       break;
     } catch (const std::exception & e) {

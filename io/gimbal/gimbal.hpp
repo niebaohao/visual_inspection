@@ -4,10 +4,13 @@
 #include <Eigen/Geometry>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <deque>
 #include <mutex>
 #include <string>
 #include <thread>
 #include <tuple>
+#include <utility>
 
 #include "serial/serial.h"
 #include "serial_recorder.hpp"
@@ -100,8 +103,11 @@ private:
 
   GimbalMode mode_ = GimbalMode::IDLE;
   GimbalState state_;
-  tools::ThreadSafeQueue<std::tuple<Eigen::Quaterniond, std::chrono::steady_clock::time_point>>
-    queue_{1000};
+  static constexpr size_t kMaxQBufferSize = 1000;
+  std::mutex q_mutex_;
+  std::condition_variable q_cv_;
+  std::deque<std::pair<Eigen::Quaterniond, std::chrono::steady_clock::time_point>> q_buffer_;
+  Eigen::Quaterniond last_q_{Eigen::Quaterniond::Identity()};
 
   bool read(uint8_t * buffer, size_t size);
   void read_thread();
