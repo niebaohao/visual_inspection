@@ -74,6 +74,12 @@ public:
   void predict(double dt);
 
   /**
+   * @brief 轻量状态预测（仅推进状态向量 x，不更新协方差矩阵 P），供规划器高频预测轨迹使用
+   */
+  void predict_state_only(std::chrono::steady_clock::time_point t);
+  void predict_state_only(double dt);
+
+  /**
    * @brief 利用卡尔曼滤波根据当前的新观测结果（单块装甲板匹配）进行后验融合更新
    * @param armor 匹配成功的装甲板结果
    */
@@ -165,7 +171,7 @@ private:
    * @param armor 最新观测到的单块最优装甲板对象
    * @param id 将该装甲板对应到圆柱模型上的编号ID
    */
-  void update_ypda(const Armor & armor, int id, bool is_secondary_obs = false); // yaw pitch distance angle
+  void update_ypda(const Armor & armor, int id); // yaw pitch distance angle
 
   /**
    * @brief 观测模型辅助函数：根据EKF状态和目标面ID，推算出预测中的物理装甲面世界坐标 (x,y,z)

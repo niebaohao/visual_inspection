@@ -67,11 +67,11 @@ Plan Planner::plan_impl(
     return {false};
   }
   const double fly_time0 = bullet_traj.fly_time;
-  target.predict(fly_time0);
+  target.predict_state_only(fly_time0);
   const Eigen::Vector4d xyza1 = select_armor(target);
   const auto refined_traj = tools::Trajectory(bullet_speed, xyza1.head<2>().norm(), xyza1.z());
   if (!refined_traj.unsolvable) {
-    target.predict(refined_traj.fly_time - fly_time0);
+    target.predict_state_only(refined_traj.fly_time - fly_time0);
   }
 
   // 2. Get trajectory
@@ -183,7 +183,7 @@ Plan Planner::plan(std::optional<Target> target, double bullet_speed)
 
   auto future = std::chrono::steady_clock::now() + std::chrono::microseconds(int(delay_time * 1e6));
 
-  target->predict(future);
+  target->predict_state_only(future);
 
   return plan_impl(std::move(*target), bullet_speed, std::nullopt);
 }
@@ -198,7 +198,7 @@ Plan Planner::plan(
 
   auto future = std::chrono::steady_clock::now() + std::chrono::microseconds(int(delay_time * 1e6));
 
-  target->predict(future);
+  target->predict_state_only(future);
 
   return plan_impl(std::move(*target), bullet_speed, std::make_pair(gimbal_yaw, gimbal_pitch));
 }
@@ -229,12 +229,9 @@ void Planner::setup_yaw_solver(const std::string & config_path)
 void Planner::setup_pitch_solver(const std::string & config_path)
 {
   auto yaml = tools::load(config_path);
-  auto max_pitch_acc = std::clamp(tools::read<double>(yaml, "max_pitch_acc"), 5.0, 25.0);
+  auto max_pitch_acc = tools::read<double>(yaml, "max_pitch_acc");
   auto Q_pitch = tools::read<std::vector<double>>(yaml, "Q_pitch");
   auto R_pitch = tools::read<std::vector<double>>(yaml, "R_pitch");
-  if (Q_pitch.size() >= 2 && Q_pitch[1] <= 0.0) {
-    Q_pitch[1] = 2e3;
-  }
 
   Eigen::MatrixXd A{{1, DT}, {0, 1}};
   Eigen::MatrixXd B{{0}, {DT}};
@@ -306,14 +303,14 @@ Trajectory Planner::get_trajectory(Target & target, double yaw0, double bullet_s
 {
   Trajectory traj;
 
-  target.predict(-DT * (HALF_HORIZON + 1));
+  target.predict_state_only(-DT * (HALF_HORIZON + 1));
   auto yaw_pitch_last = aim(target, bullet_speed);
 
-  target.predict(DT);  // [0] = -HALF_HORIZON * DT -> [HALF_HORIZON] = 0
+  target.predict_state_only(DT);  // [0] = -HALF_HORIZON * DT -> [HALF_HORIZON] = 0
   auto yaw_pitch = aim(target, bullet_speed);
 
   for (int i = 0; i < HORIZON; i++) {
-    target.predict(DT);
+    target.predict_state_only(DT);
     auto yaw_pitch_next = aim(target, bullet_speed);
 
     auto yaw_vel = tools::limit_rad(yaw_pitch_next(0) - yaw_pitch_last(0)) / (2 * DT);

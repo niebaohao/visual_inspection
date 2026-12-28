@@ -447,6 +447,54 @@ void Target::predict(std::chrono::steady_clock::time_point t)
   t_ = t;
 }
 
+void Target::predict_state_only(std::chrono::steady_clock::time_point t)
+{
+  const auto dt = tools::delta_time(t, t_);
+  predict_state_only(dt);
+  t_ = t;
+}
+
+void Target::predict_state_only(double dt)
+{
+  if (convergened() && name == ArmorName::outpost && std::abs(ekf_.x[7]) > 2.0) {
+    ekf_.x[7] = ekf_.x[7] > 0 ? 2.51 : -2.51;
+  }
+
+  ekf_.x[0] += ekf_.x[1] * dt;
+  ekf_.x[2] += ekf_.x[3] * dt;
+  ekf_.x[4] += ekf_.x[5] * dt;
+
+  const bool harmonic = name != ArmorName::outpost && spin_period_ > 0.2;
+  if (!harmonic) {
+    ekf_.x[6] = tools::limit_rad(ekf_.x[6] + ekf_.x[7] * dt);
+    return;
+  }
+
+  const double k = 6.2831853071795864769 / spin_period_;
+  const double phi = k * dt;
+  const double phi2 = phi * phi;
+  const double c = std::cos(phi);
+  double s1, c2, mean_phase;
+  if (std::abs(phi) < 1e-4) {
+    s1 = dt * (1.0 - phi2 / 6.0 + phi2 * phi2 / 120.0);
+    c2 = 0.5 * dt * dt * (1.0 - phi2 / 12.0 + phi2 * phi2 / 360.0);
+    mean_phase = dt * phi2 * (1.0 / 6.0 - phi2 / 120.0);
+  } else {
+    s1 = std::sin(phi) / k;
+    const double half_sine = std::sin(0.5 * phi);
+    c2 = 2.0 * half_sine * half_sine / (k * k);
+    mean_phase = dt - s1;
+  }
+  const double ks = k * k * s1;
+  const double theta = ekf_.x[6];
+  const double omega = ekf_.x[7];
+  const double alpha = ekf_.x[11];
+  const double mean_omega = ekf_.x[12];
+  ekf_.x[6] = tools::limit_rad(theta + s1 * omega + c2 * alpha + mean_phase * mean_omega);
+  ekf_.x[7] = c * omega + s1 * alpha + (1.0 - c) * mean_omega;
+  ekf_.x[11] = -ks * omega + c * alpha + ks * mean_omega;
+}
+
 /**
  * @brief 执行 EKF 预测步骤，根据时间差推算目标的新状态
  * @param dt 距离上一次更新的经过时间
@@ -460,15 +508,10 @@ void Target::predict(double dt)
   const double a = std::pow(t_abs, 4) / 4.0;
   const double b = std::pow(t_abs, 3) / 2.0;
   const double c = t_abs * t_abs;
-  const double base_v1 = name == ArmorName::outpost ? 10.0 : 100.0;
-  const double v1 = base_v1 * (dt > 0.0 ? translation_maneuver_scale_ : 1.0);
+  const double v1 = name == ArmorName::outpost ? 10.0 : 100.0;
   // Ground targets do not accelerate vertically like horizontal maneuvers;
   // keep z/vz process noise low to suppress pitch jitter.
   const double v_z = 10.0;
-  if (dt > 0.0 && translation_maneuver_scale_ > 1.0) {
-    translation_maneuver_scale_ =
-      1.0 + std::exp(-dt / 0.15) * (translation_maneuver_scale_ - 1.0);
-  }
   const double v2 = name == ArmorName::outpost ? 100.0 : 200.0;
   for (int pos : {0, 2, 4, 6}) {
     const double variance = (pos == 6) ? v2 : (pos == 4 ? v_z : v1);
@@ -561,7 +604,7 @@ void Target::update(const Armor & armor, bool is_secondary_obs)
 
   update_count_++;
 
-  update_ypda(armor, id, is_secondary_obs);
+  update_ypda(armor, id);
 }
 
 void Target::update_outpost(const std::vector<Armor> & armors)
@@ -767,7 +810,7 @@ void Target::update_outpost(const std::vector<Armor> & armors)
   //   fast_reanchor_triggered ? 1 : 0, ekf_.x[7]);
 }
 
-void Target::update_ypda(const Armor & armor, int id, bool is_secondary_obs)
+void Target::update_ypda(const Armor & armor, int id)
 {
   Eigen::MatrixXd H = h_jacobian(ekf_.x, id);
   auto center_yaw = std::atan2(armor.xyz_in_world[1], armor.xyz_in_world[0]);
@@ -796,29 +839,6 @@ void Target::update_ypda(const Armor & armor, int id, bool is_secondary_obs)
   const Eigen::VectorXd & ypd = armor.ypd_in_world;
   const Eigen::VectorXd & ypr = armor.ypr_in_world;
   Eigen::VectorXd z{{ypd[0], ypd[1], ypd[2], ypr[0]}};
-
-  if (!is_secondary_obs) {
-    if (!is_switch_ && update_count_ > 3 && name != ArmorName::outpost) {
-      // Only the pure lateral/pitch innovation is used: monocular PnP depth is too
-      // noisy at 4-6 m to decide whether the chassis is accelerating. The threshold
-      // grows with range and two consecutive frames are required before boosting v1.
-      const Eigen::VectorXd prior_innovation = z_subtract(z, h(ekf_.x));
-      const double dist = std::max(0.5, ypd[2]);
-      const double lateral_err = dist * std::hypot(prior_innovation[0], prior_innovation[1]);
-      const double thresh = 0.025 + 0.006 * dist;
-      if (lateral_err > thresh) {
-        ++translation_maneuver_streak_;
-        if (translation_maneuver_streak_ >= 2) {
-          const double target_scale = 1.0 + std::clamp((lateral_err - thresh) / 0.012, 0.0, 4.0);
-          translation_maneuver_scale_ = std::max(translation_maneuver_scale_, target_scale);
-        }
-      } else {
-        translation_maneuver_streak_ = 0;
-      }
-    } else {
-      translation_maneuver_streak_ = 0;
-    }
-  }
 
   ekf_.update(z, H, R, h, z_subtract);
   if (name != ArmorName::outpost && armor_num_ == 4) {
